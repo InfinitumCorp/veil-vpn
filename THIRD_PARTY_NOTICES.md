@@ -5,10 +5,13 @@ VEIL</>™ ships or bundles the following open-source components.
 | Component | Used in | License |
 |---|---|---|
 | WireGuard tunnel library (`com.wireguard.android:tunnel`) | Android app | Apache-2.0 |
+| WireGuardKit (`WireGuard/wireguard-apple`, commit `2fec12a6e1f6e3460b6ee483aa00ad29cddadab1`) | Apple packet tunnel. Fetched at build time, not copied into this repo | MIT |
+| swift-crypto | `VeilVPNKit` key generation and Cumulus://ID PKCE. Fetched by Swift Package Manager | Apache-2.0 |
 | postgres.js (`postgres`) | Control API Worker (`deploy/api`) | Unlicense |
 | StevenBlack hosts list | Downloaded onto VPN nodes by `node/provision.sh`, not stored in this repo | MIT |
 | v2fly geoip (`geoip.dat`) | Opt-in download via `scripts/fetch-geo-dat.mjs` into `data/geo/` (not stored in this repo). Release `202611080027`. Used unmodified. | CC-BY-SA-4.0 |
 | v2fly domain-list-community (`dlc.dat`, saved as `geosite.dat`) | Same opt-in download. Release `20261108011013`. Used unmodified. | MIT |
+| Xray-core | Installed on a node by `node/provision.sh` only when `ENABLE_VLESS` or `ENABLE_SHADOWSOCKS` is set. Not vendored in this repo. Pinned release, checksum verified | MPL-2.0 |
 
 Geo routing datasets are not loaded unless the node switch is on (`VEIL_GEO_ENABLED=1` or
 `node/geo.config.json`). The client Settings switch is off by default and does not change the full tunnel.

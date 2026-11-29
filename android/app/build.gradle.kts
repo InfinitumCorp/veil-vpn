@@ -6,6 +6,18 @@ plugins {
 import java.util.Properties
 
 val controlUrl = (findProperty("veilControlUrl") as String?) ?: "http://10.0.2.2:8787"
+// Cumulus ID sign-in. -PveilCidIssuer=https://... points the app at a mirror (e.g. one reachable from
+// Russia without a VPN). The return page must be on an origin registered for the "veil-vpn" client.
+val cidIssuer = ((findProperty("veilCidIssuer") as String?) ?: "https://id.cumuluscloud.app").trimEnd('/')
+val cidReturnBase = (findProperty("veilCidReturn") as String?) ?: "https://infinitumveilvpn.app/app-signin/"
+
+// AdMob. Both IDs are public (they ship inside the app). Until Infinitum's own IDs are passed with
+// -PveilAdmobAppId=ca-app-pub-...~... -PveilAdmobBannerId=ca-app-pub-.../..., Google's sample IDs
+// are used, which serve test ads only. A release build refuses the sample IDs.
+val admobTestAppId = "ca-app-pub-3940256099942544~3347511713"
+val admobTestBannerId = "ca-app-pub-3940256099942544/9214589741"
+val admobAppId = (findProperty("veilAdmobAppId") as String?) ?: admobTestAppId
+val admobBannerId = (findProperty("veilAdmobBannerId") as String?) ?: admobTestBannerId
 
 // Release signing. Secrets never live in this file: they come from android/keystore.properties
 // (kept out of version control) or, on a build server, from environment variables.
@@ -34,6 +46,9 @@ android {
         buildConfigField("String", "CONTROL_URL", "\"$controlUrl\"")
         // Off in every default build. Vpn uses the server full tunnel unless a local build opts in.
         buildConfigField("boolean", "GEO_ROUTING", if ((findProperty("veilGeoRouting") as String?) == "true") "true" else "false")
+        buildConfigField("String", "CID_ISSUER", "\"$cidIssuer\"")
+        buildConfigField("String", "ADMOB_BANNER_ID", "\"$admobBannerId\"")
+        manifestPlaceholders["admobAppId"] = admobAppId
     }
 
     buildFeatures { buildConfig = true }
@@ -51,8 +66,15 @@ android {
         // Debug builds install next to the release app (own package, own name).
         debug {
             applicationIdSuffix = ".debug"
+            // Its own return link, so a debug build never catches the release app's sign-in.
+            manifestPlaceholders["cidScheme"] = "veilvpn-debug"
+            buildConfigField("String", "CID_SCHEME", "\"veilvpn-debug\"")
+            buildConfigField("String", "CID_RETURN", "\"${cidReturnBase}?to=veilvpn-debug\"")
         }
         release {
+            manifestPlaceholders["cidScheme"] = "veilvpn"
+            buildConfigField("String", "CID_SCHEME", "\"veilvpn\"")
+            buildConfigField("String", "CID_RETURN", "\"${cidReturnBase}?to=veilvpn\"")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -72,14 +94,25 @@ tasks.matching { it.name.matches(Regex("(assemble|bundle)Release")) }.configureE
     doFirst {
         check(controlUrl.startsWith("https://")) { "Release builds need -PveilControlUrl=https://... (got $controlUrl)" }
         check(canSign) { "Release builds need a signing key: see android/keystore.properties.example" }
+        // -PveilAllowTestAds=true: a release build for a test phone only, never for the store.
+        check(findProperty("veilAllowTestAds") == "true" || (admobAppId != admobTestAppId && admobBannerId != admobTestBannerId)) { "Release builds need Infinitum's AdMob IDs: -PveilAdmobAppId=... -PveilAdmobBannerId=..." }
     }
 }
 
 dependencies {
     implementation("com.wireguard.android:tunnel:1.0.20230706")
+    // Xray-core for VLESS Reality and the HTTPS-proxy tunnel: built by scripts/build-xray-aar.ps1 (gitignored).
+    implementation(files("libs/veilxray.aar"))
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("androidx.activity:activity-ktx:1.10.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.9.1")
     implementation("androidx.webkit:webkit:1.14.0")
+    implementation("androidx.browser:browser:1.8.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    // AdMob pulls an old androidx.fragment; the ActivityResult APIs need 1.3.0 or later.
+    implementation("androidx.fragment:fragment-ktx:1.8.8")
+    implementation("com.google.android.gms:play-services-ads:24.4.0")
+    implementation("com.google.android.ump:user-messaging-platform:3.2.0")
+    // Amplitude: app opens and sessions only (see Analytics.kt).
+    implementation("com.amplitude:analytics-android:1.37.1")
 }

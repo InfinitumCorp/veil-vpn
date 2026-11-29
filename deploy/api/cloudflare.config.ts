@@ -1,20 +1,23 @@
 // VEIL</>™ control API: Cloudflare Worker on Supabase Postgres (schema veil_vpn, project "Infinitum Corp").
 // Tests: `npm test`. Deploy: `cf deploy` here, after setting the secrets (see README "Control API on Cloudflare").
 import { bindings, defineConfig, triggers } from "cf/config";
-import nodes from "./nodes.json" with { type: "json" };
 
 export default defineConfig({
   worker: {
     name: "veil-vpn-api",
     entrypoint: "./src/worker.js",
     compatibilityDate: "2026-11-04",
+    // Global users run on US servers (Ashburn, Virginia); Russia is served by the ru.* copies on Yandex Cloud.
+    placement: { region: "gcp:us-east4" },
     compatibilityFlags: ["nodejs_compat"],
     domains: ["api.infinitumveilvpn.app"],
     env: {
       NODE_ENV: bindings.text("production"),
-      // VPN servers (deploy/api/nodes.json, same shape as control/nodes.json). Each entry is what
+      // No sign-in: anyone may use VEIL VPN without a Cumulus ID (William, 2026-11-13).
+      CID_REQUIRED: bindings.text("0"),
+      // VPN servers: deploy/api/nodes.json is bundled into the Worker by src/worker.js (a text var
+      // is capped at 5.1 kB, too small for more than two servers). Each entry is what
       // node/provision.sh prints; the OpenVPN CA and tls-crypt key are public client material.
-      NODES: bindings.text(JSON.stringify(nodes)),
       TOKEN_SECRET: bindings.secret(),
       AGENT_SECRET: bindings.secret(),
       ADMIN_KEY: bindings.secret(),

@@ -3,17 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>VEIL&lt;/&gt;™</title>
+<title>V | VPN™</title>
 <meta name="description" content="Free, private VPN. Ad revenue shared with the community in $VEIL.">
 <meta name="theme-color" content="#ffffff">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon.svg">
 <link rel="stylesheet" href="app.css">
 <link rel="stylesheet" href="firm-suite.css">
+<link rel="stylesheet" href="i18n/i18n.css">
+<script type="module" src="i18n/start.js"></script>
 </head>
 <body>
 <header class="top">
-  <a class="brand" href="#connect" data-nav="connect">VEIL<span class="code">&lt;/&gt;</span><sup class="tm">™</sup></a>
+  <a class="brand" href="#connect" data-nav="connect">V | VPN<sup class="tm">™</sup></a>
   <nav class="tabs" aria-label="Main">
     <a href="#connect" data-nav="connect">Connect</a>
     <a href="#servers" data-nav="servers">Locations</a>
@@ -130,12 +132,15 @@
       <li><span>Connect on launch</span><label class="switch"><input type="checkbox" data-set="auto"><span></span><b class="sr">Connect on launch</b></label></li>
       <li><span>Earn $VEIL</span><label class="switch"><input type="checkbox" data-set="earn" checked><span></span><b class="sr">Earn VEIL</b></label></li>
       <li><span>Protocol <small id="proto-hint">WireGuard: fastest, modern cryptography</small></span><select data-set="proto" aria-label="Protocol"><option value="wireguard">WireGuard</option><option value="ikev2">IKEv2/IPsec</option><option value="openvpn">OpenVPN</option></select></li>
+      <li><span>VLESS <small>XTLS Reality, for networks that block VPNs. Off until you turn it on. Used from Other devices.</small></span><label class="switch"><input type="checkbox" data-set="vless"><span></span><b class="sr">VLESS</b></label></li>
+      <li><span>Shadowsocks <small>Shadowsocks-2022. Off until you turn it on. Used from Other devices.</small></span><label class="switch"><input type="checkbox" data-set="shadowsocks"><span></span><b class="sr">Shadowsocks</b></label></li>
+      <li><span>WebSocket on 443 <small>VLESS and Shadowsocks over WebSocket and TLS, including behind a CDN. Off until you turn it on.</small></span><label class="switch"><input type="checkbox" data-set="ws"><span></span><b class="sr">WebSocket on 443</b></label></li>
       <li class="wallet-row"><span>FIRM Wallet</span>
         <form id="wallet-form" class="wallet-form"><label class="sr" for="wallet-input">Solana address</label><input id="wallet-input" class="mono" placeholder="Solana address" autocomplete="off" spellcheck="false"><button class="ghost" id="link-wallet" type="submit">Link</button></form></li>
     </ul>
     <section class="devices" aria-labelledby="h-devices">
       <h3 id="h-devices">Other devices</h3>
-      <p>Use VEIL on a laptop, iPhone, Mac, PC or router with a standard VPN app or the one built in. A set-up uses the location picked above, lasts 7 days and does not earn $VEIL.</p>
+      <p>Use VEIL on a laptop, iPhone, Mac, PC or router with a standard VPN app or the one built in. A set-up uses the location picked above, lasts 7 days and does not earn $VEIL. VLESS and Shadowsocks stay hidden until you turn them on above. Import them into Xray, v2rayNG or sing-box. This app's own tunnel stays WireGuard, IKEv2 or the browser proxy.</p>
       <div class="devices-form">
         <label class="sr" for="dev-proto">Set-up type</label>
         <select id="dev-proto">
@@ -153,11 +158,11 @@
       <ul>
         <li><b>The sites and apps you use.</b> Servers keep no traffic or DNS logs. Blocked trackers are only counted, never named.</li>
         <li><b>What you send.</b> Your traffic is encrypted from your device to our server, and HTTPS sites stay encrypted beyond it.</li>
-        <li><b>Who you are.</b> No account, email or phone number. Your IP address is never written to disk.</li>
+        <li><b>Who you are.</b> No account and no sign-in. VEIL never asks for your name, email or phone number. Your IP address is never written to disk.</li>
         <li><b>Your Wi-Fi.</b> Network checks and alerts run on your phone. The network's name is never read.</li>
         <li><b>Where Tor sends your traffic.</b> With Tor on, our server sees only that you use Tor.</li>
       </ul>
-      <p>We keep an anonymous session, minutes connected, ad view counts, a hashed device ID (one earning account per device) and, if you link one, your wallet address. <a href="https://infinitumveilvpn.app/privacy.html" target="_blank" rel="noopener">Privacy policy</a></p>
+      <p>We keep a session tied to a hash of your Cumulus ID, minutes connected, ad view counts, a hashed device ID (one earning account per device) and, if you link one, your wallet address. <a href="https://infinitumveilvpn.app/privacy.html" target="_blank" rel="noopener">Privacy policy</a></p>
     </details>
   </section>
 </main>
@@ -169,6 +174,16 @@
   <a href="#revenue" data-nav="revenue"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V9M10 19V5M16 19v-7M22 19H2"/></svg><span>Revenue</span></a>
   <a href="#settings" data-nav="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span>Settings</span></a>
 </nav>
+<div class="gate" id="gate" role="dialog" aria-modal="true" aria-labelledby="gate-h" hidden>
+  <div class="gate-box">
+    <p class="label">Sponsored · VEIL VPN is free</p>
+    <h2 id="gate-h">One short ad, then 24 hours of VEIL.</h2>
+    <a class="gate-ad" id="gate-ad" target="_blank" rel="noopener sponsored"><span class="ad-logo" id="gate-mark"></span><span><strong id="gate-title"></strong><span id="gate-body"></span><small id="gate-sponsor"></small></span></a>
+    <div class="meter" aria-hidden="true"><span id="gate-fill"></span></div>
+    <button class="primary" id="gate-go" type="button" disabled><span id="gate-label">Loading…</span><span aria-hidden="true">↗</span></button>
+    <p class="fine">Ads are chosen by server region only, never by who you are.</p>
+  </div>
+</div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script type="module" src="firm-suite.js"></script>
 <script type="module" src="app.js"></script>

@@ -1,5 +1,8 @@
 // VEIL</>™ node: an authenticated forward proxy for browser extensions, plus a small
 // agent API the control server uses to add and remove WireGuard peers, IKEv2 / OpenVPN logins, and read load.
+// When provisioned with VLESS or Shadowsocks, the same HTTPS server forwards two secret WebSocket
+// paths to a local Xray process (TLS stays here, including behind a CDN). The agent probes those
+// listeners for /health. Nothing about a destination is logged.
 // IKEv2 (strongSwan) and OpenVPN call a hook server on 127.0.0.1 to check logins and to report which
 // tunnel address a login got, so Tor and tracker blocking follow the user on every protocol.
 // Tor over VPN: when the user's token asks for Tor, proxied connections go out through the
@@ -29,6 +32,7 @@ const CAPACITY = Number(env('CAPACITY', 2000));            // concurrent tunnels
 const PER_TOKEN = Number(env('MAX_CONNS_PER_TOKEN', 256));
 const ALLOW_PRIVATE = env('ALLOW_PRIVATE', '') === '1';   // tests only
 const WG_IFACE = env('WG_IFACE', 'wg0');
+const AWG_IFACE = env('AWG_IFACE', 'awg0');   // AmneziaWG: peers in 10.70.0.0/16
 const WG_DRY_RUN = env('WG_DRY_RUN', process.platform === 'linux' ? '' : '1') === '1';
 const BLOCKED_PORTS = new Set([25, 465, 587]);              // no outbound mail relaying
 const PROBE_HOST = 'veil-check.invalid';                    // reserved TLD, never resolves
@@ -147,6 +151,65 @@ const track = (token, sock) => {
 };
 const deny407 = (sock) => sock.end('HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="VEIL"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
 
+// ---------- Xray (VLESS / Shadowsocks), optional ----------
+function splitHostPort(addr) {
+  const i = String(addr).lastIndexOf(':');
+  if (i < 1) return null;
+  const port = Number(addr.slice(i + 1));
+  const host = addr.slice(0, i).replace(/^\[|\]$/g, '');
+  if (!host || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return { host, port };
+}
+const probeAddr = (addr) => new Promise((resolve) => {
+  const hp = splitHostPort(addr);
+  if (!hp) return resolve(false);
+  const s = net.connect({ host: hp.host, port: hp.port });
+  let done = false;
+  const fin = (ok) => { if (done) return; done = true; s.destroy(); resolve(ok); };
+  s.setTimeout(400);
+  s.once('connect', () => fin(true));
+  s.once('timeout', () => fin(false));
+  s.once('error', () => fin(false));
+});
+// Addresses come from provision.sh. Unset means this node does not offer that inbound.
+export async function xrayServices() {
+  const map = [
+    ['vless', process.env.XRAY_REALITY_ADDR || ''],
+    ['shadowsocks', process.env.XRAY_SS_ADDR || ''],
+    ['vlessWs', process.env.XRAY_VLESS_WS_ADDR || ''],
+    ['shadowsocksWs', process.env.XRAY_SS_WS_ADDR || ''],
+  ].filter(([, a]) => a);
+  if (!map.length) return null;
+  const entries = await Promise.all(map.map(async ([k, a]) => [k, await probeAddr(a)]));
+  return { ...Object.fromEntries(entries), xray: entries.every(([, ok]) => ok) };
+}
+function wsUpstream(urlPath) {
+  const path = String(urlPath || '').split('?')[0];
+  for (const [p, up] of [[process.env.VLESS_WS_PATH, process.env.VLESS_WS_UPSTREAM], [process.env.SS_WS_PATH, process.env.SS_WS_UPSTREAM]]) {
+    if (p && up && p.startsWith('/') && p.length > 16 && p === path) return up;
+  }
+  return '';
+}
+// The browser proxy stays the TLS terminator. A matching WebSocket path is piped to local Xray,
+// which speaks cleartext WS only on 127.0.0.1. Any other upgrade is dropped and not logged.
+function bridgeUpgrade(req, socket, head) {
+  socket.on('error', () => {});
+  const up = wsUpstream(req.url);
+  const hp = up && splitHostPort(up);
+  if (!hp) return socket.destroy();
+  const upstream = net.connect(hp.port, hp.host, () => {
+    const lines = [`${req.method || 'GET'} ${req.url} HTTP/1.1`];
+    for (const [k, v] of Object.entries(req.headers)) {
+      for (const one of (Array.isArray(v) ? v : [v])) if (one != null) lines.push(`${k}: ${one}`);
+    }
+    upstream.write(`${lines.join('\r\n')}\r\n\r\n`);
+    if (head?.length) upstream.write(head);
+    upstream.pipe(socket); socket.pipe(upstream);
+  });
+  upstream.on('error', () => socket.destroy());
+  socket.on('close', () => upstream.destroy());
+}
+
 // ---------- proxy ----------
 const onConnect = async (req, client, head) => {
   client.on('error', () => {});
@@ -214,7 +277,7 @@ const onRequest = async (req, res) => {
 // the 7-day set-up for another device; the login works while either is in the future.
 const USER_RE = /^v[0-9a-f]{15}$/;
 const PASS_RE = /^[A-Za-z0-9_-]{24}$/;
-const TUN_RE = /^10\.(66|67|68|69)\.\d{1,3}\.\d{1,3}$/;
+const TUN_RE = /^10\.(66|67|68|69|70)\.\d{1,3}\.\d{1,3}$/;
 const accounts = new Map();   // user -> { pass, live, manual, tor, block }
 const bound = new Map();      // tunnel IP -> user (IKEv2 / OpenVPN clients that are up now)
 const validAcct = (a, now = Date.now()) => !!a && Math.max(a.live, a.manual) > now;
@@ -273,7 +336,7 @@ const hookHandler = async (req, res) => {
   if (req.method === 'POST' && req.url === '/bind') {
     let b = {}; try { b = JSON.parse(text); } catch { /* bad input */ }
     const ip = String(b.ip || '').replace(/\/\d+$/, '');
-    if (!TUN_RE.test(ip) || ip.startsWith('10.66.')) { res.writeHead(400); return res.end(); }
+    if (!TUN_RE.test(ip) || ip.startsWith('10.66.') || ip.startsWith('10.70.')) { res.writeHead(400); return res.end(); }
     const user = String(b.user || '');
     if (b.up === true && USER_RE.test(user) && validAcct(accounts.get(user))) { bound.set(ip, user); applyTunnel(ip, accounts.get(user)); }
     else { bound.delete(ip); applyTunnel(ip, null); }
@@ -283,10 +346,12 @@ const hookHandler = async (req, res) => {
 };
 
 // ---------- WireGuard agent ----------
-const run = (args) => new Promise((resolve, reject) => {
-  if (WG_DRY_RUN) { console.log('[dry-run] wg', args.join(' ')); return resolve(''); }
-  execFile('wg', args, { timeout: 5000 }, (e, out) => (e ? reject(e) : resolve(out)));
+const run = (args, tool = 'wg') => new Promise((resolve, reject) => {
+  if (WG_DRY_RUN) { console.log(`[dry-run] ${tool}`, args.join(' ')); return resolve(''); }
+  execFile(tool, args, { timeout: 5000 }, (e, out) => (e ? reject(e) : resolve(out)));
 });
+// WireGuard peers live on wg0 (10.66.x), AmneziaWG peers on awg0 (10.70.x), set with the awg tool.
+const peerIface = (ip) => (String(ip).startsWith('10.70.') ? [AWG_IFACE, 'awg'] : [WG_IFACE, 'wg']);
 // Tor over VPN for WireGuard: peers in the nftables set tor_peers have their traffic redirected
 // into Tor by the firewall rules from provision.sh.
 const nft = (op, ip) => new Promise((resolve) => {
@@ -295,7 +360,7 @@ const nft = (op, ip) => new Promise((resolve) => {
   execFile('nft', args, { timeout: 5000 }, () => resolve());     // deleting a missing element is fine
 });
 const KEY_RE = /^[A-Za-z0-9+/]{43}=$/;
-const IP_RE = /^10\.66\.\d{1,3}\.\d{1,3}$/;
+const IP_RE = /^10\.(66|70)\.\d{1,3}\.\d{1,3}$/;
 let peers = 0;
 const agentJson = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
 const agentHandler = async (req, res) => {
@@ -303,14 +368,16 @@ const agentHandler = async (req, res) => {
   const body = await new Promise((r) => { let s = ''; req.on('data', (c) => { s += c; if (s.length > 4096) req.destroy(); }); req.on('end', () => { try { r(s ? JSON.parse(s) : {}); } catch { r({}); } }); });
   try {
     if (req.method === 'GET' && req.url === '/health') {
-      const health = { node: NODE_ID, tunnels, peers, logins: bound.size, tor: !!TOR_SOCKS, blocklist: blocklist.size, blockedToday: blockedCount.total(), load: ((tunnels + (peers + bound.size) * 8) / CAPACITY) * 100 };
+      const services = await xrayServices();
+      const health = { node: NODE_ID, tunnels, peers, logins: bound.size, tor: !!TOR_SOCKS, blocklist: blocklist.size, blockedToday: blockedCount.total(), load: ((tunnels + (peers + bound.size) * 8) / CAPACITY) * 100, ...(services ? { services } : {}) };
       if (geo) health.geo = { categories: geo.categories, domains: geo.domainRules, cidrs: geo.cidrRules };
       return agentJson(res, 200, health);
     }
     if (req.method === 'POST' && req.url === '/peers') {
       if (!KEY_RE.test(body.publicKey || '') || !IP_RE.test(body.ip || '')) return agentJson(res, 400, { error: 'bad_input' });
       if (body.tor === true && !TOR_SOCKS) return agentJson(res, 400, { error: 'tor_unavailable' });
-      await run(['set', WG_IFACE, 'peer', body.publicKey, 'allowed-ips', `${body.ip}/32`]);
+      const [iface, tool] = peerIface(body.ip);
+      await run(['set', iface, 'peer', body.publicKey, 'allowed-ips', `${body.ip}/32`], tool);
       await nft(body.tor === true ? 'add' : 'delete', body.ip);
       if (body.block === false) unblocked.add(body.ip); else unblocked.delete(body.ip);
       if (geo) { if (body.geo === true) geoPeers.add(body.ip); else geoPeers.delete(body.ip); }
@@ -318,7 +385,8 @@ const agentHandler = async (req, res) => {
     }
     if (req.method === 'POST' && req.url === '/peers/remove') {
       if (!KEY_RE.test(body.publicKey || '')) return agentJson(res, 400, { error: 'bad_input' });
-      await run(['set', WG_IFACE, 'peer', body.publicKey, 'remove']);
+      const [iface, tool] = IP_RE.test(body.ip || '') ? peerIface(body.ip) : [WG_IFACE, 'wg'];
+      await run(['set', iface, 'peer', body.publicKey, 'remove'], tool);
       if (IP_RE.test(body.ip || '')) { await nft('delete', body.ip); unblocked.delete(body.ip); if (geo) geoPeers.delete(body.ip); }
       peers = Math.max(0, peers - 1); return agentJson(res, 200, { ok: true });
     }
@@ -356,6 +424,7 @@ export function start() {
   const tls = env('TLS_CERT', '') && { cert: readFileSync(env('TLS_CERT')), key: readFileSync(env('TLS_KEY')) };
   const proxy = tls ? https.createServer(tls, onRequest) : http.createServer(onRequest);
   proxy.on('connect', onConnect);
+  proxy.on('upgrade', bridgeUpgrade);
   proxy.on('clientError', (e, s) => s.destroy());
   proxy.headersTimeout = 20_000; proxy.requestTimeout = 0;
   const agentServer = tls ? https.createServer(tls, agentHandler) : http.createServer(agentHandler);
