@@ -31,6 +31,10 @@ val signing = Properties().apply {
     System.getenv("VEIL_KEY_PASSWORD")?.let { setProperty("keyPassword", it) }
 }
 val canSign = listOf("storeFile", "storePassword", "keyAlias", "keyPassword").all { !signing.getProperty(it).isNullOrBlank() }
+// -PveilUnsignedRelease=true writes a release APK and AAB with no signature when the
+// existing veil-upload keystore is not on this machine. Sign those files afterwards
+// with that key. Do not generate a replacement key.
+val allowUnsigned = findProperty("veilUnsignedRelease") == "true"
 
 android {
     namespace = "com.infinitum.veilvpn"
@@ -91,7 +95,7 @@ android {
 tasks.matching { it.name.matches(Regex("(assemble|bundle)Release")) }.configureEach {
     doFirst {
         check(controlUrl.startsWith("https://")) { "Release builds need -PveilControlUrl=https://... (got $controlUrl)" }
-        check(canSign) { "Release builds need a signing key: see android/keystore.properties.example" }
+        check(canSign || allowUnsigned) { "Release builds need a signing key: see android/keystore.properties.example. Pass -PveilUnsignedRelease=true to build unsigned outputs and sign them with the existing veil-upload key." }
         // -PveilAllowTestAds=true: a release build for a test phone only, never for the store.
         check(findProperty("veilAllowTestAds") == "true" || (admobAppId != admobTestAppId && admobBannerId != admobTestBannerId)) { "Release builds need Infinitum's AdMob IDs: -PveilAdmobAppId=... -PveilAdmobBannerId=..." }
     }
