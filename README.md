@@ -167,6 +167,33 @@ variables `VEIL_KEYSTORE`, `VEIL_KEYSTORE_PASSWORD`, `VEIL_KEY_ALIAS` and `VEIL_
 An upload key has been generated at `android/keystore/veil-upload.jks` with a random password in
 `android/keystore.properties`. **Back up both files somewhere safe** (a password manager); with Play
 App Signing a lost upload key can be reset, but it takes Google's support. Both are in `.gitignore`.
+The package name stays `com.infinitum.veilvpn`. Do not create a new upload key.
+
+When `android/keystore/veil-upload.jks` is not on the machine, build unsigned release outputs and
+sign them later with that same key:
+
+```bash
+./gradlew assembleRelease bundleRelease \
+  -PveilControlUrl=https://api.infinitumveilvpn.app \
+  -PveilUnsignedRelease=true -PveilAllowTestAds=true \
+  -PveilVersionCode=<n> -PveilVersionName=<x.y.z>
+# apk:  android/app/build/outputs/apk/release/app-release-unsigned.apk
+# aab:  android/app/build/outputs/bundle/release/app-release.aab
+apksigner sign --ks android/keystore/veil-upload.jks --ks-key-alias veil-upload \
+  --ks-pass pass:<store-password> --key-pass pass:<key-password> \
+  --out veil-vpn.apk app-release-unsigned.apk
+jarsigner -keystore android/keystore/veil-upload.jks \
+  -storepass <store-password> -keypass <key-password> \
+  app-release.aab veil-upload
+apksigner verify --print-certs veil-vpn.apk
+```
+
+The existing upload certificate is `CN=VEIL VPN, O=Infinitum Corporation, C=US`, SHA-256
+`52e8c931de60d6da5022e08d49cda9751f65278f3a892b705faeff3024eb3b24`. If `apksigner` prints a
+different digest, the file was signed with the wrong key. The live app is versionCode 9
+(`0.1.8`); the next upload needs a higher versionCode. `-PveilAllowTestAds=true` matches the
+AdMob sample IDs already in that live APK. Pass `-PveilAdmobAppId` and `-PveilAdmobBannerId`
+instead when Infinitum's own IDs should ship.
 Release lint needs extra downloads; on a network where those fail, add
 `-x lintVitalAnalyzeRelease -x lintVitalReportRelease -x lintVitalRelease`.
 
