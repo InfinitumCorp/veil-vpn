@@ -47,7 +47,9 @@ class Bridge(
             it.put("network", NetworkGuard.current(ctx))   // decided on the phone, never sent anywhere
         }.toString()
         "servers" -> {
-            val list: JSONArray = api.call("GET", "/v1/servers").getJSONArray("servers")
+            val res = api.call("GET", "/v1/servers")
+            Vpn.noteNetwork(ctx, res.optJSONObject("network"))
+            val list: JSONArray = res.getJSONArray("servers")
             for (i in 0 until list.length()) list.getJSONObject(i).let {
                 prefs.edit().putString("server_name_${it.getString("id")}", it.getString("city")).apply()
             }
@@ -147,19 +149,29 @@ class Bridge(
     }
 
     private suspend fun connect(server: String): String {
-        if (Vpn.chosenProtocol(ctx) == "ikev2") {
-            // Android asks once whether VEIL may add its IKEv2 profile (the system's own dialog).
-            val ikeBody = JSONObject().put("server", server).put("mode", "ikev2")
-                .put("tor", prefs.getBoolean("tor", false)).put("block", prefs.getBoolean("block", true))
-            if (prefs.getBoolean("geo", false)) ikeBody.put("geo", true)
-            val r = api.call("POST", "/v1/connect", ikeBody)
-            val consent = Ikev2.provision(ctx, r.getJSONObject("ikev2"))
-            if (consent != null && !askVpnPermission(consent)) throw ApiError("vpn_permission_denied")
-        } else if (!askVpnPermission(null)) throw ApiError("vpn_permission_denied")
-        prefs.edit().putString("last_server", server).apply()
-        VeilService.connect(ctx, server)
-        // Wait briefly for the first handshake; the UI keeps polling "state" after this.
-        withTimeoutOrNull(15_000) { while (Vpn.state == "connecting" || Vpn.state == "off") delay(250) }
+        // Visible to the UI poll before the service thread runs, and clears a stale error from last time.
+        Vpn.begin(server)
+        try {
+            if (Vpn.chosenProtocol(ctx) == "ikev2") {
+                // Android asks once whether VEIL may add its IKEv2 profile (the system's own dialog).
+                val ikeBody = JSONObject().put("server", server).put("mode", "ikev2")
+                    .put("tor", prefs.getBoolean("tor", false)).put("block", prefs.getBoolean("block", true))
+                if (prefs.getBoolean("geo", false)) ikeBody.put("geo", true)
+                val r = api.call("POST", "/v1/connect", ikeBody)
+                val consent = Ikev2.provision(ctx, r.getJSONObject("ikev2"))
+                if (consent != null && !askVpnPermission(consent)) throw ApiError("vpn_permission_denied")
+            } else if (!askVpnPermission(null)) throw ApiError("vpn_permission_denied")
+            prefs.edit().putString("last_server", server).apply()
+            VeilService.connect(ctx, server)
+        } catch (e: Exception) {
+            if (Vpn.state == "connecting") Vpn.markOff()
+            throw e
+        }
+        // The service keeps going after this. A failure that already tore the tunnel down is reported now,
+        // instead of the UI sitting on Connecting until this wait ends.
+        withTimeoutOrNull(15_000) {
+            while (Vpn.state == "connecting" || (Vpn.state == "off" && Vpn.lastError == null)) delay(250)
+        }
         if (Vpn.state == "off" && Vpn.lastError != null) throw ApiError(Vpn.lastError!!)
         return Vpn.snapshot().toString()
     }

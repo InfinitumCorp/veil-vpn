@@ -201,7 +201,16 @@ const cc = (flag = '') => [...flag].map((c) => c.codePointAt(0) - 0x1f1e6).filte
 const plural = (n, w) => `${fmtInt(n)} ${w}${Math.round(n) === 1 ? '' : 's'}`;
 const pct = (w) => (!w ? '0%' : w < 1e-4 ? '<0.01%' : `${(w * 100).toPrecision(2)}%`);
 const toast = (msg) => { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2400); };
-const errText = (e) => ({ not_connected: 'Connect first', no_wallet: 'Link a FIRM Wallet first', bad_solana_address: 'That is not a valid Solana address', server_offline: 'That server is offline', tor_unavailable: 'This location has no Tor exit yet. Pick another, or turn Tor off', wallet_in_use: 'That wallet is linked to too many accounts', rate_limited: 'Too many attempts, try again shortly', ikev2_unavailable: 'This location has no IKEv2 yet. Pick another, or switch protocol', openvpn_unavailable: 'This location has no OpenVPN yet. Pick another', wireguard_unavailable: 'This location has no WireGuard yet. Pick another', vless_unavailable: 'This location has no VLESS yet. Pick another, or turn VLESS off', 'vless-ws_unavailable': 'This location has no VLESS over WebSocket yet. Turn WebSocket on at the server, or pick another', shadowsocks_unavailable: 'This location has no Shadowsocks yet. Pick another, or turn Shadowsocks off', 'shadowsocks-ws_unavailable': 'This location has no Shadowsocks over WebSocket yet. Turn WebSocket on at the server, or pick another', ikev2_needs_android_11: 'IKEv2 needs Android 11 or later', sign_in_required: 'Try again in a moment', no_server: 'Pick a location to connect', pass_required: 'Watch one short ad to unlock 24 hours of VEIL', ad_not_finished: 'Let the ad finish first', bad_ticket: 'That ad expired. Watch a new one', cid_unreachable: 'Cumulus ID could not be reached. Try again', cid_failed: 'Sign-in did not finish. Try again', cid_mismatch: 'That sign-in did not match. Try again', vpn_permission_denied: 'VPN permission was not given', demo_manual: 'Set-ups for other devices come from the app or the browser extension', webcrypto_x25519: 'This browser cannot make WireGuard keys. Update it, or pick OpenVPN' }[e.message] || `Something went wrong (${e.message})`);
+// One toast when a connect ends in an error, whether the call itself threw or the supervisor gave up later.
+function noteConnectError(code) {
+  if (!code) return;
+  const now = Date.now();
+  if (noteConnectError.code === code && now - noteConnectError.at < 4000) return;
+  noteConnectError.code = code;
+  noteConnectError.at = now;
+  toast(errText(new Error(code)));
+}
+const errText = (e) => ({ not_connected: 'Connect first', no_wallet: 'Link a FIRM Wallet first', bad_solana_address: 'That is not a valid Solana address', server_offline: 'That server is offline', tor_unavailable: 'This location has no Tor exit yet. Pick another, or turn Tor off', wallet_in_use: 'That wallet is linked to too many accounts', rate_limited: 'Too many attempts, try again shortly', ikev2_unavailable: 'This location has no IKEv2 yet. Pick another, or switch protocol', openvpn_unavailable: 'This location has no OpenVPN yet. Pick another', wireguard_unavailable: 'This location has no WireGuard yet. Pick another', vless_unavailable: 'This location has no VLESS yet. Pick another, or turn VLESS off', 'vless-ws_unavailable': 'This location has no VLESS over WebSocket yet. Turn WebSocket on at the server, or pick another', shadowsocks_unavailable: 'This location has no Shadowsocks yet. Pick another, or turn Shadowsocks off', 'shadowsocks-ws_unavailable': 'This location has no Shadowsocks over WebSocket yet. Turn WebSocket on at the server, or pick another', ikev2_needs_android_11: 'IKEv2 needs Android 11 or later', sign_in_required: 'Try again in a moment', no_server: 'Pick a location to connect', pass_required: 'Watch one short ad to unlock 24 hours of VEIL', ad_not_finished: 'Let the ad finish first', bad_ticket: 'That ad expired. Watch a new one', cid_unreachable: 'Cumulus ID could not be reached. Try again', cid_failed: 'Sign-in did not finish. Try again', cid_mismatch: 'That sign-in did not match. Try again', vpn_permission_denied: 'VPN permission was not given', handshake_timeout: 'Could not reach this server. Try again, or pick another location.', demo_manual: 'Set-ups for other devices come from the app or the browser extension', webcrypto_x25519: 'This browser cannot make WireGuard keys. Update it, or pick OpenVPN' }[e.message] || `Something went wrong (${e.message})`);
 
 // ---------------------------------------------------------------- state
 let servers = [], conn = { state: 'off', server: null, since: 0 }, selected = null;
@@ -310,6 +319,7 @@ async function renderToday() {
   return m;
 }
 let attempt = 0;   // a cancelled connect must not repaint when its answer arrives late
+let connectFlight = 0;   // native state is still "off" for a moment after the tap
 power.addEventListener('click', async (e) => {
   const my = ++attempt;
   try {
@@ -323,11 +333,14 @@ power.addEventListener('click', async (e) => {
     rememberServer(id);
     renderLoc();
     conn = { state: 'connecting', server: id }; paintConn();
-    const next = await api.connect(id);
-    if (my !== attempt) return;
-    conn = next; paintConn();
-    loadAd();
-  } catch (e) { if (my !== attempt) return; conn = { state: 'off' }; paintConn(); toast(errText(e)); if (e.message === 'pass_required') showGate(); }
+    connectFlight++;
+    try {
+      const next = await api.connect(id);
+      if (my !== attempt) return;
+      conn = next; paintConn();
+      loadAd();
+    } finally { connectFlight--; }
+  } catch (e) { if (my !== attempt) return; conn = { state: 'off' }; paintConn(); noteConnectError(e.message); if (e.message === 'pass_required') showGate(); }
 });
 $('#location-btn').addEventListener('click', () => { location.hash = 'servers'; });
 function renderLoc() {
@@ -661,8 +674,14 @@ statTimer = setInterval(async () => {
   if (LIVE) {
     const s = await api.state().catch(() => null);
     if (s) {
-      const changed = s.state !== conn.state || JSON.stringify(s.network) !== JSON.stringify(conn.network);
-      conn = s; if (changed) paintConn();
+      // Before the service publishes "connecting", an "off" with no error is the idle state, not a failure.
+      if (ANDROID && connectFlight && s.state === 'off' && !s.error) { /* keep the Connecting just shown */ }
+      else {
+        // The supervisor gave up after connect() had already returned (the handshake wait is longer than that call).
+        if (ANDROID && conn.state === 'connecting' && s.state === 'off' && s.error) noteConnectError(s.error);
+        const changed = s.state !== conn.state || JSON.stringify(s.network) !== JSON.stringify(conn.network);
+        conn = s; if (changed) paintConn();
+      }
     }
   }
   paintStats();

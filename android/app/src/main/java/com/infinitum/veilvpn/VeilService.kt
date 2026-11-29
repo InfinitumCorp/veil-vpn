@@ -24,8 +24,9 @@ import org.json.JSONObject
 /**
  * Foreground service that supervises the tunnel while it is on: checks the WireGuard
  * handshake (or the Xray tunnel's probe) every 5 s, falls back from WireGuard to VLESS / the
- * HTTPS proxy when the network drops WireGuard data, reconnects with backoff, keeps the control-server session fresh,
- * and sends one reward heartbeat a minute while the user is actively using the phone.
+ * HTTPS proxy when the handshake never arrives or the data stalls, reconnects with backoff,
+ * keeps the control-server session fresh, and sends one reward heartbeat a minute while the
+ * user is actively using the phone. A wait that runs out tears the tunnel down and says why.
  */
 class VeilService : Service() {
     companion object {
@@ -76,12 +77,26 @@ class VeilService : Service() {
             NetworkGuard.failed(this, (e as? ApiError)?.code ?: Vpn.lastError)
             stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); return
         }
+        // Already on Xray: a later timeout is a failure, not a second switch.
+        var triedFallback = Vpn.protocol != "wireguard"
         val api = ControlApi(this)
         val prefs = getSharedPreferences("veil", MODE_PRIVATE)
         var lastBeat = 0L
         var lastRefresh = System.currentTimeMillis()
         var backoff = 3_000L
         var lastShown = ""
+
+        suspend fun switchToStealth(giveUpOnFailure: Boolean): Boolean {
+            goForeground("Switching to a protocol this network allows…"); lastShown = ""
+            val err = runCatching { Vpn.fallBack(this@VeilService) }.exceptionOrNull()
+            if (err != null) {
+                if (giveUpOnFailure) giveUp((err as? ApiError)?.code ?: "handshake_timeout")
+                return false
+            }
+            delay(2_000)
+            return true
+        }
+
         while (scope.isActive) {
             val now = System.currentTimeMillis()
             val st = Vpn.check(this)
@@ -93,16 +108,29 @@ class VeilService : Service() {
             if (label != lastShown) { goForeground(label); lastShown = label }
             if (st == "on") NetworkGuard.clear(this)   // the unsafe-network alert has been dealt with
 
-            // WireGuard handshakes but nothing comes back (Russia's TSPU): move to VLESS / the HTTPS proxy.
-            if (Vpn.stalled()) {
-                goForeground("Switching to a protocol this network allows…"); lastShown = ""
-                runCatching { Vpn.fallBack(this) }
-                delay(2_000)
-                continue
+            // WireGuard handshakes but nothing comes back: move to VLESS / the HTTPS proxy.
+            if (Vpn.stalled() && !triedFallback) {
+                triedFallback = true
+                if (switchToStealth(giveUpOnFailure = false)) continue
+            }
+
+            when (Vpn.nextAction(Vpn.interfaceUp(this), triedFallback)) {
+                // Handshake never arrived, or the interface went down before it did.
+                ConnectWatch.Action.FALL_BACK -> {
+                    triedFallback = true
+                    if (!switchToStealth(giveUpOnFailure = true)) return
+                    continue
+                }
+                ConnectWatch.Action.FAIL -> {
+                    if (!scope.isActive) return
+                    giveUp("handshake_timeout")
+                    return
+                }
+                ConnectWatch.Action.WAIT -> {}
             }
 
             if (st == "error") {
-                // Tunnel stays up with all routes, so traffic is held rather than leaked.
+                // Was protected, or a renewal failed. Reconnect the same protocol; traffic stays held.
                 delay(backoff)
                 runCatching { Vpn.connect(this, server, reconnect = true) }
                 backoff = (backoff * 2).coerceAtMost(60_000L)
@@ -123,6 +151,14 @@ class VeilService : Service() {
             }
             delay(5_000)
         }
+    }
+
+    /** Stop waiting. The tunnel comes down and [code] is what the interface shows. */
+    private fun giveUp(code: String) {
+        Vpn.abandon(this, code)
+        NetworkGuard.failed(this, code)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private fun serverName(id: String) =
