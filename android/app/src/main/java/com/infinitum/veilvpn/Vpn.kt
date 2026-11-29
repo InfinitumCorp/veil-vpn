@@ -21,9 +21,10 @@ import java.net.InetAddress
  * "on" is reported only after a WireGuard handshake with the node (or, for the Xray tunnels, a page actually
  * fetched through the node), never just because the tunnel interface is up.
  *
- * Where WireGuard is blocked (Russia's TSPU lets the handshake through and then drops the data), the app uses
- * Xray instead: VLESS Reality where the node offers it, otherwise the node's HTTPS proxy on 443. It starts that
- * way on a Russian mobile network, and switches over by itself when WireGuard handshakes but nothing comes back.
+ * Where WireGuard is blocked, the app uses Xray instead: VLESS Reality where the node offers it, otherwise the
+ * node's HTTPS proxy on 443. It starts that way when this network is one the control server obfuscates (or the
+ * SIM country says so), switches when a handshake comes back but the data does not, and switches when the first
+ * handshake never arrives. If that wait runs out too, the tunnel is torn down and reported as handshake_timeout.
  */
 object Vpn {
     private const val HANDSHAKE_FRESH_MS = 180_000L   // WireGuard re-handshakes every 2 minutes
@@ -68,14 +69,57 @@ object Vpn {
     private var probeAt = 0L
     private var uidRx0 = 0L
     private var uidTx0 = 0L
+    // When the current "connecting" wait started (after the interface was up, not when the API call began).
+    private var awaitingSince = 0L
+    // stealth_until written for a switch that has not reached "on" yet. Cleared if that switch never connects,
+    // so a dead network is not remembered as "use Xray for a day".
+    private var stealthStamp = 0L
 
-    /** True on a Russian mobile network (or SIM), or for a day after WireGuard was found blocked. */
+    /** True when this network should start on Xray: a recent block, the server's recommendation, or the SIM. */
     fun stealthPreferred(ctx: Context): Boolean {
-        val until = ctx.getSharedPreferences("veil", Context.MODE_PRIVATE).getLong("stealth_until", 0L)
-        if (until > System.currentTimeMillis()) return true
-        val tm = ctx.getSystemService(TelephonyManager::class.java) ?: return false
-        return listOf(runCatching { tm.networkCountryIso }.getOrNull(), runCatching { tm.simCountryIso }.getOrNull())
-            .any { it.equals("ru", ignoreCase = true) }
+        val prefs = ctx.getSharedPreferences("veil", Context.MODE_PRIVATE)
+        val tm = ctx.getSystemService(TelephonyManager::class.java)
+        @Suppress("DEPRECATION") val mcc = ctx.resources.configuration.mcc
+        return ConnectWatch.wantsStealth(
+            until = prefs.getLong("stealth_until", 0L),
+            now = System.currentTimeMillis(),
+            recommend = prefs.getString("net_recommend", null),
+            countries = listOf(
+                tm?.let { runCatching { it.networkCountryIso }.getOrNull() },
+                tm?.let { runCatching { it.simCountryIso }.getOrNull() },
+                prefs.getString("net_country", null),
+            ),
+            mcc = mcc,
+        )
+    }
+
+    /** Remember GET /v1/servers `network` so the next Connect can start on Xray without a telephony country. */
+    fun noteNetwork(ctx: Context, network: JSONObject?) {
+        if (network == null) return
+        val hint = ConnectWatch.networkHint(network.optString("recommend"), network.optString("country"))
+        val edit = ctx.getSharedPreferences("veil", Context.MODE_PRIVATE).edit()
+        if (hint.recommend != null) edit.putString("net_recommend", hint.recommend)
+        if (hint.country != null) edit.putString("net_country", hint.country)
+        edit.apply()
+    }
+
+    /** Marks a new user connect before the service thread runs, so the UI cannot observe a stale "off" + error. */
+    @Synchronized
+    fun begin(serverId: String) {
+        state = "connecting"
+        server = serverId
+        lastError = null
+        since = 0L
+        awaitingSince = 0L
+    }
+
+    /** Permission or setup failed before the service took the tunnel. Does not report handshake_timeout. */
+    @Synchronized
+    fun markOff() {
+        if (state != "connecting") return
+        state = "off"
+        awaitingSince = 0L
+        lastError = null
     }
 
     /** WireGuard got a handshake but its data is not coming back: the network is dropping it. */
@@ -85,14 +129,39 @@ object Vpn {
         return tx - onTx > STALL_TX && rx - onRx < STALL_RX
     }
 
-    /** Switches this connection from WireGuard to Xray, and remembers the choice for a day. */
+    /** Switches this connection from WireGuard to Xray, and remembers the choice for a day once it connects. */
     @Synchronized
     fun fallBack(ctx: Context) {
-        val serverId = server ?: return
-        ctx.getSharedPreferences("veil", Context.MODE_PRIVATE).edit()
-            .putLong("stealth_until", System.currentTimeMillis() + STEALTH_MS).apply()
+        val serverId = server ?: throw ApiError("no_server")
+        val prefs = ctx.getSharedPreferences("veil", Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val prev = prefs.getLong("stealth_until", 0L)
+        if (prev <= now) {
+            stealthStamp = now + STEALTH_MS
+            prefs.edit().putLong("stealth_until", stealthStamp).apply()
+        }
+        state = "connecting"
         connect(ctx, serverId, reconnect = true)
     }
+
+    /** The WireGuard or Xray interface is up. IKEv2 has no interface of ours; its session is checked separately. */
+    fun interfaceUp(ctx: Context): Boolean {
+        if (protocol == "ikev2") return true
+        if (protocol in XRAY_MODES) return XrayVpnService.isUp()
+        val b = backend ?: return false
+        return runCatching { b.getState(tunnel) == Tunnel.State.UP }.getOrDefault(false)
+    }
+
+    /** What the supervisor should do about a connect that has not reached "on". */
+    fun nextAction(tunnelUp: Boolean, triedFallback: Boolean, now: Long = System.currentTimeMillis()): ConnectWatch.Action =
+        ConnectWatch.decide(
+            protocol = protocol,
+            state = state,
+            waitedMs = if (awaitingSince == 0L) 0L else (now - awaitingSince).coerceAtLeast(0L),
+            tunnelUp = tunnelUp,
+            triedFallback = triedFallback,
+            everOn = since > 0L,
+        )
 
     /** The user, or another VPN app, took the Xray tunnel away. */
     fun revoked() { if (protocol in XRAY_MODES && state != "off") state = "error" }
@@ -100,7 +169,9 @@ object Vpn {
     private val tunnel = object : Tunnel {
         override fun getName() = "veil"
         override fun onStateChange(newState: Tunnel.State) {
-            if (newState == Tunnel.State.DOWN && state != "off") state = "error"
+            // Down while still connecting is a switch onto Xray, or a handshake that never arrived.
+            // Only a tunnel that was already protecting traffic is "connection lost".
+            if (newState == Tunnel.State.DOWN && state == "on") state = "error"
         }
     }
 
@@ -168,7 +239,7 @@ object Vpn {
             peerKey = peer.publicKey
             assignedIp = ip
             if (!reconnect) state = "connecting"
-            check(ctx)
+            armedFinish(ctx)
         } catch (e: Exception) {
             lastError = (e as? ApiError)?.code ?: e.javaClass.simpleName
             if (!reconnect) {
@@ -201,7 +272,7 @@ object Vpn {
             Ikev2.start(ctx)
         }
         if (!reconnect) state = "connecting"
-        check(ctx)
+        armedFinish(ctx)
     }
 
     /**
@@ -236,10 +307,18 @@ object Vpn {
             XrayVpnService.start(ctx, Xray.config(outbound, udp = mode == "vless"))
             uidRx0 = TrafficStats.getUidRxBytes(Process.myUid()); uidTx0 = TrafficStats.getUidTxBytes(Process.myUid())
             probeAt = 0L
-            if (protocol != mode) probeOk = 0L
+            since = 0L
+            probeOk = 0L
         }
         protocol = mode
         if (!reconnect) state = "connecting"
+        armedFinish(ctx)
+    }
+
+    /** Starts the handshake/probe clock once the interface is up, then reads it. */
+    private fun armedFinish(ctx: Context) {
+        if (state != "on" && since == 0L) state = "connecting"
+        if (state == "connecting") awaitingSince = System.currentTimeMillis()
         check(ctx)
     }
 
@@ -272,7 +351,7 @@ object Vpn {
                 "on"
             }
             state == "on" -> "error"          // was protected, handshakes stopped
-            else -> state                     // still waiting for the first handshake
+            else -> state                     // still waiting; the supervisor times this wait out
         }
         return state
     }
@@ -288,7 +367,11 @@ object Vpn {
             if (runCatching { Veilxray.probe(10_000L) }.isSuccess) probeOk = System.currentTimeMillis()
         }
         state = when {
-            System.currentTimeMillis() - probeOk < PROBE_FRESH_MS -> { if (since == 0L) since = System.currentTimeMillis(); "on" }
+            System.currentTimeMillis() - probeOk < PROBE_FRESH_MS -> {
+                if (since == 0L) since = System.currentTimeMillis()
+                stealthStamp = 0L   // the switch connected; keep stealth_until for the next Connect
+                "on"
+            }
             state == "on" -> "error"
             else -> state
         }
@@ -297,12 +380,41 @@ object Vpn {
 
     @Synchronized
     fun disconnect(ctx: Context) {
+        restoreStealthPref(ctx)
+        stopInterface(ctx)
+        lastError = null
+        clearLink()
+        runCatching { ControlApi(ctx).call("POST", "/v1/disconnect") }
+    }
+
+    /** The wait ran out, or the fallback failed. Tears the tunnel down and leaves [code] for the UI. */
+    @Synchronized
+    fun abandon(ctx: Context, code: String) {
+        restoreStealthPref(ctx)
+        stopInterface(ctx)
+        // The interface is already down. Publish the reason before the control-server call, which can be slow.
+        lastError = code
+        clearLink()
+        runCatching { ControlApi(ctx).call("POST", "/v1/disconnect") }
+    }
+
+    private fun stopInterface(ctx: Context) {
         if (protocol in XRAY_MODES) { XrayVpnService.stop(ctx); protocol = "wireguard" }
         else if (protocol == "ikev2") Ikev2.stop(ctx)
         else runCatching { backend(ctx).setState(tunnel, Tunnel.State.DOWN, null) }
-        runCatching { ControlApi(ctx).call("POST", "/v1/disconnect") }
+    }
+
+    private fun clearLink() {
         state = "off"; since = 0L; rx = 0L; tx = 0L; peerKey = null; assignedIp = null; tor = false
-        onRx = -1L; onTx = -1L; probeOk = 0L; probeAt = 0L
+        onRx = -1L; onTx = -1L; probeOk = 0L; probeAt = 0L; awaitingSince = 0L
+    }
+
+    /** Drops a stealth preference that never actually connected. */
+    private fun restoreStealthPref(ctx: Context) {
+        if (stealthStamp == 0L) return
+        val prefs = ctx.getSharedPreferences("veil", Context.MODE_PRIVATE)
+        if (prefs.getLong("stealth_until", 0L) == stealthStamp) prefs.edit().remove("stealth_until").apply()
+        stealthStamp = 0L
     }
 
     fun snapshot(): JSONObject = JSONObject()

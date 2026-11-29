@@ -141,8 +141,11 @@ app and connected through a native bridge (`window.VeilAndroid`).
 - **Connect:** asks Android for VPN permission, sends the device's WireGuard public key to the
   control server (`mode: "wireguard"`), and brings the tunnel up for all apps (`0.0.0.0/0, ::/0`).
   The private key never leaves the phone.
-- **Honest status:** shows **Protected** only after a WireGuard handshake with the node, checked
-  every 5 seconds; no handshake for 3 minutes means **Connection lost**.
+- **Honest status:** shows **Protected** only after a WireGuard handshake with the node (or a page
+  fetched through the Xray tunnel), checked every 5 seconds. If that first handshake never arrives,
+  the app switches to VLESS or the node's HTTPS proxy; if that does not come up either, it stops
+  and says the server could not be reached. A handshake that was working and then stops is
+  **Connection lost**.
 - **Supervisor service:** a foreground service with a status notification (and a Disconnect
   button) reconnects with backoff, renews the server lease every 10 minutes, and sends one reward
   heartbeat a minute while the screen is on.
@@ -184,7 +187,8 @@ Or open the `android/` folder in Android Studio and press Run. Every build talks
 `-PveilControlUrl=http://10.0.2.2:8787` (10.0.2.2 is your PC as seen from the emulator).
 
 Testing a full connection needs a real WireGuard node (a Linux server from `node/provision.sh`).
-Without one, the app correctly stays on **Connecting…** because no handshake happens.
+Without one, the app waits for the handshake, tries the Xray tunnel, then says the server could
+not be reached. It does not stay on **Connecting…**.
 
 ## Tracker blocking
 

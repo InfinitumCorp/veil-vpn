@@ -147,6 +147,7 @@ object NetworkGuard {
             "server_offline" -> "That location is offline. Open VEIL to pick another."
             "pass_required" -> "VEIL is free: open the app and watch one short ad for 24 hours of protection."
             "network_unreachable" -> "No internet right now. VEIL will be ready when you are back online."
+            "handshake_timeout" -> "VEIL could not reach the server. Open the app to try again, or pick another location."
             else -> "VEIL could not connect. Open the app to try again."
         }
         val nm = ctx.getSystemService(NotificationManager::class.java)
