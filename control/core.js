@@ -19,7 +19,7 @@
 // Request `req`: { method, path, query: URLSearchParams, header(name), ip }. `ip` is used only as an
 // in-memory rate-limit key and for the daily-keyed network hash in fraud.js; it is never stored.
 import { randomBytes, createHash, createHmac } from 'node:crypto';
-import { sign } from '../shared/token.js';
+import { sign, verify } from '../shared/token.js';
 import { modesOf, clientBundle, serviceBlocks, PROXY_MODES, responseKey, issues } from '../shared/proxyproto.js';
 import { createFraud } from './fraud.js';
 import { RATE_PER_MIN, MAX_MIN, REF_PRICE, split, memberShare } from '../shared/economics.js';
@@ -44,12 +44,15 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
   const CPC_USD = Number(env('CPC_USD', 0.10));  // estimated revenue per click
   const TOKEN_TTL = Number(env('TOKEN_TTL_MS', 15 * 60_000));
   const MANUAL_TTL = Number(env('MANUAL_TTL_MS', 7 * 86_400_000));
-  const MODES = ['proxy', 'wireguard', 'ikev2', 'openvpn', ...PROXY_MODES];
+  // Countries whose networks block plain WireGuard; apps there start on AmneziaWG.
+  const OBFUSCATE = new Set(String(env('OBFUSCATE_COUNTRIES', 'RU,BY,IR,CN,TM')).split(',').map((x) => x.trim().toUpperCase()).filter(Boolean));
+  const MODES = ['proxy', 'wireguard', 'amneziawg', 'ikev2', 'openvpn', ...PROXY_MODES];
   const DEV = env('NODE_ENV', 'development') !== 'production';
   // Cumulus ID. CID_ISSUER may point at a mirror (e.g. one reachable from Russia without a VPN).
   const CID_ISSUER = String(env('CID_ISSUER', 'https://id.cumuluscloud.app')).replace(/\/+$/, '');
-  // Production refuses sessions without a Cumulus ID; local development may run without one.
-  const CID_REQUIRED = env('CID_REQUIRED', DEV ? '0' : '1') === '1';
+  // Anyone may use VEIL VPN without signing in: sessions without a Cumulus ID are allowed unless
+  // CID_REQUIRED=1 is set. Signing in with Cumulus ID stays optional (it ties devices to one person).
+  const CID_REQUIRED = env('CID_REQUIRED', '0') === '1';
   // VEIL Premium (no ads) is sold on the Cumulus billing hub, which reports what a CID pays for.
   // Set BILLING_ME_URL to '' to turn Premium checks off.
   const BILLING_ME_URL = String(env('BILLING_ME_URL', 'https://mail.cumuluscloud.app/api/billing/me'));
@@ -63,7 +66,13 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     if (bad.length) throw new Error(`node ${n.id || '?'}: ${bad.join('; ')}`);
   }
   const ADS = ads;
-  const fraud = createFraud({ secret: TOKEN_SECRET, maxMinutes: MAX_MIN, env });
+  // Free access, paid for by ads: watching one curated ad at start-up unlocks 24 hours. The server times
+  // the ad itself (a signed ticket at the start, a signed pass only once PASS_AD_SECONDS have gone by),
+  // and /v1/connect refuses a session without a current pass. Off by default in local development.
+  const PASS_REQUIRED = env('PASS_REQUIRED', DEV ? '0' : '1') === '1';
+  const PASS_AD_MS = Math.max(1, Number(env('PASS_AD_SECONDS', '15'))) * 1000;
+  const PASS_MS = Math.max(1, Number(env('PASS_HOURS', '24'))) * 3_600_000;
+  const fraud =createFraud({ secret: TOKEN_SECRET, maxMinutes: MAX_MIN, env });
 
   // ---------- memory-only state (per process / per Worker isolate) ----------
   const health = new Map(NODES.map((n) => [n.id, { up: false, load: 0, checked: 0 }]));
@@ -164,9 +173,11 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
   const admin = (req) => { if ((req.header('authorization') || '') !== `Bearer ${ADMIN_KEY}`) fail(401, 'unauthorized'); };
 
   // ---------- domain ----------
-  async function nextWgIp(db, nodeId) {
+  // WireGuard peers get 10.66.0.0/16 (wg0); AmneziaWG peers 10.70.0.0/16 (awg0). 10.67-10.69 are IKEv2 / OpenVPN.
+  const WG_NET = { wireguard: '10.66', amneziawg: '10.70' };
+  async function nextWgIp(db, nodeId, net = '10.66') {
     const used = new Set((await db.all('SELECT ip FROM wg_peers WHERE node = ?', nodeId)).map((r) => String(r.ip)));
-    for (let i = 2; i < 65_000; i++) { const ip = `10.66.${i >> 8}.${i & 255}`; if (!used.has(ip)) return ip; }
+    for (let i = 2; i < 65_000; i++) { const ip = `${net}.${i >> 8}.${i & 255}`; if (!used.has(ip)) return ip; }
     fail(503, 'server_full');
   }
 
@@ -238,12 +249,44 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     return { ...p, paidMembers: rows.length, heldMembers: rows.filter((r) => r.held).length, cappedMinutes: p.minutes - total };
   }
 
+  // ---------- ads and the 24-hour pass ----------
+  // Contextual ads: chosen by the server's region only, never by user profile.
+  const pickAd = (region) => {
+    const pool = ADS.filter((a) => a.regions.includes(region) || a.regions.includes('global'));
+    return (pool.length ? pool : ADS)[Math.floor(Math.random() * (pool.length || ADS.length))];
+  };
+  const publicAd = (a) => ({ id: a.id, mark: a.mark, title: a.title, body: a.body, url: a.url, sponsor: a.sponsor });
+  async function countAd(db, s, a, kind) {
+    const k = `${s.id}:${a.id}:${kind}`;
+    if (adSeen.has(k)) return { counted: false };
+    const d = day();
+    const blocked = await fraud.adBlock(db, s, kind, d);
+    if (blocked) return { counted: false, reason: blocked };
+    adSeen.set(k, Date.now());
+    const v = kind === 'view' ? 1 : 0, c = kind === 'click' ? 1 : 0;
+    const usd = kind === 'view' ? CPM_USD / 1000 : CPC_USD;
+    await db.run(`INSERT INTO ad_stats (day, ad, views, clicks) VALUES (?, ?, ?, ?)
+      ON CONFLICT (day, ad) DO UPDATE SET views = ad_stats.views + excluded.views, clicks = ad_stats.clicks + excluded.clicks`, d, a.id, v, c);
+    await db.run(`INSERT INTO revenue (day, estimated_usd) VALUES (?, ?)
+      ON CONFLICT (day) DO UPDATE SET estimated_usd = revenue.estimated_usd + excluded.estimated_usd`, d, usd);
+    // Per-member count only (no ad or site detail), so members can see the revenue they helped generate.
+    await db.run(`INSERT INTO member_ads (sid, day, views, clicks, usd) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT (sid, day) DO UPDATE SET views = member_ads.views + excluded.views, clicks = member_ads.clicks + excluded.clicks, usd = member_ads.usd + excluded.usd`,
+      s.id, d, v, c, usd);
+    return { counted: true };
+  }
+  // A pass is good only for the session it was earned on, and only until it expires.
+  const validPass = (s, pass) => {
+    const p = verify(typeof pass === 'string' ? pass : '', TOKEN_SECRET);
+    return p && p.typ === 'pass' && p.sid === hash(s.id).slice(0, 16) ? p : null;
+  };
+
   // ---------- routes ----------
   const routes = {
     'GET /healthz': () => ({ ok: true }),
 
-    // Sign-in: { cid_token } is a Cumulus ID access token. Without one, only local development
-    // (CID_REQUIRED=0) gets a session.
+    // { cid_token } is an optional Cumulus ID access token. Without one the session is anonymous
+    // (refused only when CID_REQUIRED=1).
     'POST /v1/session': async (db, req, body) => {
       limit(`s:${req.ip}`, 10, 3_600_000);
       const cidToken = body.cid_token ?? null;
@@ -264,10 +307,44 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     // Where clients send people to sign in (the issuer, or its mirror).
     'GET /v1/cid': () => ({ issuer: CID_ISSUER, client: 'veil-vpn', required: CID_REQUIRED }),
 
-    'GET /v1/servers': async () => { await freshHealth(); return { servers: NODES.map(publicNode) }; },
+    // `network`: the caller's country as Cloudflare sees it (never stored) and the VPN protocol to use there.
+    // Where DPI drops plain WireGuard after the handshake (Russia and others), apps should start on AmneziaWG.
+    'GET /v1/servers': async (db, req) => {
+      await freshHealth();
+      const cc = String(req.header('cf-ipcountry') || '').toUpperCase();
+      const country = /^[A-Z]{2}$/.test(cc) && cc !== 'XX' && cc !== 'T1' ? cc : null;
+      return { servers: NODES.map(publicNode), network: { country, recommend: country && OBFUSCATE.has(country) ? 'amneziawg' : 'wireguard' } };
+    },
+
+    // The start-up ad: a curated ad and a ticket that is worth a pass once the ad has run its full time.
+    'POST /v1/pass/start': async (db, req, body) => {
+      const s = await auth(db, req); limit(`ps:${s.id}`, 60, 3_600_000);
+      const a = pickAd(String(body.region || 'global'));
+      const now = Date.now();
+      const ticket = sign({ typ: 'adticket', sid: hash(s.id).slice(0, 16), ad: a.id, t: now, exp: now + 30 * 60_000 }, TOKEN_SECRET);
+      return { ad: publicAd(a), seconds: PASS_AD_MS / 1000, ticket, hours: PASS_MS / 3_600_000 };
+    },
+    'POST /v1/pass/finish': async (db, req, body) => {
+      const s = await auth(db, req); limit(`pf:${s.id}`, 60, 3_600_000);
+      const now = Date.now();
+      const t = verify(String(body.ticket || ''), TOKEN_SECRET, now);
+      if (!t || t.typ !== 'adticket' || t.sid !== hash(s.id).slice(0, 16)) fail(400, 'bad_ticket');
+      if (now - t.t < PASS_AD_MS - 1000) fail(425, 'ad_not_finished');
+      const a = ADS.find((x) => x.id === t.ad);
+      if (a) await countAd(db, s, a, 'view').catch(() => {});
+      const exp = now + PASS_MS;
+      return { pass: sign({ typ: 'pass', sid: hash(s.id).slice(0, 16), exp }, TOKEN_SECRET), exp };
+    },
+    // Whether this session's pass (sent back by the app) is still good, and until when.
+    'POST /v1/pass/check': async (db, req, body) => {
+      const s = await auth(db, req);
+      const p = validPass(s, body.pass);
+      return { required: PASS_REQUIRED && !isPremium(s), exp: p ? p.exp : 0 };
+    },
 
     'POST /v1/connect': async (db, req, body) => {
       const s = await auth(db, req); limit(`c:${s.id}`, 30, 600_000);
+      if (PASS_REQUIRED && !isPremium(s) && !validPass(s, body.pass)) fail(402, 'pass_required');
       const n = nodeById(String(body.server || ''));
       await freshHealth();
       if (!health.get(n.id).up && !DEV) fail(503, 'server_offline');
@@ -297,16 +374,24 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
         if (mode === 'ikev2') return { ...common, ikev2: { server: n.ikev2.host, remoteId: n.ikev2.remoteId || n.ikev2.host, username: acct.user, password: acct.pass, auth: 'eap-mschapv2', dns: n.ikev2.dns || '10.66.0.1' } };
         return { ...common, openvpn: { username: acct.user, password: acct.pass, profile: ovpnProfile(n) } };
       }
-      if (mode === 'wireguard') {
+      // WireGuard, and AmneziaWG: WireGuard with junk packets and changed headers (Jc..H4), which
+      // DPI in Russia does not recognise. Same keys and peer handling; its own interface and address pool.
+      if (mode === 'wireguard' || mode === 'amneziawg') {
         const pub = String(body.publicKey || '');
         if (!/^[A-Za-z0-9+/]{43}=$/.test(pub)) fail(400, 'bad_public_key');
+        const net = WG_NET[mode];
         const old = await db.get('SELECT node, ip FROM wg_peers WHERE pubkey = ?', pub);
-        const ip = old && old.node === n.id ? String(old.ip) : await nextWgIp(db, n.id);
+        const ip = old && old.node === n.id && String(old.ip).startsWith(`${net}.`) ? String(old.ip) : await nextWgIp(db, n.id, net);
+        // The same key moving between wg0 and awg0 on one node: drop it from the other interface first.
+        if (old && old.node === n.id && String(old.ip) !== ip) await agent(n, 'POST', '/peers/remove', { publicKey: pub, ip: String(old.ip) }).catch(() => {});
         await agent(n, 'POST', '/peers', { publicKey: pub, ip, tor, block });
         await db.run(`INSERT INTO wg_peers (pubkey, sid, node, ip) VALUES (?, ?, ?, ?)
           ON CONFLICT (pubkey) DO UPDATE SET node = excluded.node, ip = excluded.ip, sid = excluded.sid`, pub, s.id, n.id, ip);
-        return { mode: 'wireguard', server: publicNode(n), exp, tor, block, wireguard: {
-          address: `${ip}/32`, dns: n.wg.dns || '10.66.0.1', peerPublicKey: n.wg.publicKey, endpoint: n.wg.endpoint, allowedIps: '0.0.0.0/0, ::/0', keepalive: 25 } };
+        const cfg = mode === 'amneziawg' ? n.awg : n.wg;
+        const base = { address: `${ip}/32`, dns: cfg.dns || n.wg?.dns || '10.66.0.1', peerPublicKey: cfg.publicKey, endpoint: cfg.endpoint, allowedIps: '0.0.0.0/0, ::/0', keepalive: 25 };
+        if (mode === 'wireguard') return { mode, server: publicNode(n), exp, tor, block, wireguard: base };
+        const { jc, jmin, jmax, s1, s2, h1, h2, h3, h4 } = n.awg;
+        return { mode, server: publicNode(n), exp, tor, block, amneziawg: { ...base, jc, jmin, jmax, s1, s2, h1, h2, h3, h4 } };
       }
       const token = sign({ sid: hash(s.id).slice(0, 16), node: n.id, exp, ...(tor && { tor: true }), ...(!block && { block: false }) }, TOKEN_SECRET);
       return { mode: 'proxy', server: publicNode(n), exp, tor, block, proxy: { scheme: n.proxy.scheme, host: n.proxy.host, port: n.proxy.port, username: 'veil', password: token } };
@@ -391,34 +476,14 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
         const s = await auth(db, req).catch(() => null);
         if (isPremium(s)) return { premium: true };
       }
-      const region = req.query.get('region') || 'global';
-      const pool = ADS.filter((a) => a.regions.includes(region) || a.regions.includes('global'));
-      const a = pool[Math.floor(Math.random() * pool.length)];
-      return { id: a.id, mark: a.mark, title: a.title, body: a.body, url: a.url, sponsor: a.sponsor };
+      return publicAd(pickAd(req.query.get('region') || 'global'));
     },
 
     'POST /v1/ads/event': async (db, req, body) => {
       const s = await auth(db, req);
       if (isPremium(s)) fail(409, 'premium_no_ads');
       const a = ADS.find((x) => x.id === body.ad) || fail(404, 'unknown_ad');
-      const kind = body.kind === 'click' ? 'click' : 'view';
-      const k = `${s.id}:${a.id}:${kind}`;
-      if (adSeen.has(k)) return { counted: false };
-      const d = day();
-      const blocked = await fraud.adBlock(db, s, kind, d);
-      if (blocked) return { counted: false, reason: blocked };
-      adSeen.set(k, Date.now());
-      const v = kind === 'view' ? 1 : 0, c = kind === 'click' ? 1 : 0;
-      const usd = kind === 'view' ? CPM_USD / 1000 : CPC_USD;
-      await db.run(`INSERT INTO ad_stats (day, ad, views, clicks) VALUES (?, ?, ?, ?)
-        ON CONFLICT (day, ad) DO UPDATE SET views = ad_stats.views + excluded.views, clicks = ad_stats.clicks + excluded.clicks`, d, a.id, v, c);
-      await db.run(`INSERT INTO revenue (day, estimated_usd) VALUES (?, ?)
-        ON CONFLICT (day) DO UPDATE SET estimated_usd = revenue.estimated_usd + excluded.estimated_usd`, d, usd);
-      // Per-member count only (no ad or site detail), so members can see the revenue they helped generate.
-      await db.run(`INSERT INTO member_ads (sid, day, views, clicks, usd) VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT (sid, day) DO UPDATE SET views = member_ads.views + excluded.views, clicks = member_ads.clicks + excluded.clicks, usd = member_ads.usd + excluded.usd`,
-        s.id, d, v, c, usd);
-      return { counted: true };
+      return countAd(db, s, a, body.kind === 'click' ? 'click' : 'view');
     },
 
     'GET /v1/pool': async (db, req) => {

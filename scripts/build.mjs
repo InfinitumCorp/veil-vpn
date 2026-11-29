@@ -1,5 +1,6 @@
 // Builds dist/extension and syncs shared code into the web app.
-//   CONTROL_URL=https://api.vpn.example.com node scripts/build.mjs
+//   node scripts/build.mjs                                    (live API, https://api.infinitumveilvpn.app)
+//   CONTROL_URL=http://127.0.0.1:8787 node scripts/build.mjs  (local control/server.js)
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -7,7 +8,7 @@ import { pngIcon } from './icon.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const p = (...x) => path.join(root, ...x);
-const CONTROL_URL = (process.env.CONTROL_URL || 'http://127.0.0.1:8787').replace(/\/$/, '');
+const CONTROL_URL = (process.env.CONTROL_URL || 'https://api.infinitumveilvpn.app').replace(/\/$/, '');
 // Cumulus ID sign-in. CID_ISSUER may point at a mirror reachable from Russia without a VPN; CID_RETURN
 // is the page Cumulus ID sends the extension back to (an origin registered for the veil-vpn client).
 const CID_ISSUER = (process.env.CID_ISSUER || 'https://id.cumuluscloud.app').replace(/\/+$/, '');
@@ -26,7 +27,7 @@ const out = p('dist/extension');
 rmSync(out, { recursive: true, force: true });
 mkdirSync(p('dist/extension/icons'), { recursive: true });
 for (const f of ['manifest.json', 'background.js']) cpSync(p('extension', f), path.join(out, f));
-for (const f of ['app.css', 'app.js', 'economics.js', 'icon.svg', 'firm-suite.js', 'firm-suite.css']) cpSync(p('veil-vpn', f), path.join(out, f));
+for (const f of ['app.css', 'app.js', 'connect-target.js', 'economics.js', 'icon.svg', 'firm-suite.js', 'firm-suite.css']) cpSync(p('veil-vpn', f), path.join(out, f));
 copyI18n(out);
 cpSync(p('extension/_locales'), path.join(out, '_locales'), { recursive: true });
 writeFileSync(path.join(out, 'config.js'), `export const CONTROL_URL = ${JSON.stringify(CONTROL_URL)};\n`
@@ -57,7 +58,7 @@ writeFileSync(path.join(ff, 'manifest.json'), JSON.stringify(mf, null, 2) + '\n'
 const www = p('android/app/src/main/assets/www');
 rmSync(www, { recursive: true, force: true });
 mkdirSync(www, { recursive: true });
-for (const f of ['app.css', 'app.js', 'economics.js', 'icon.svg', 'firm-suite.js', 'firm-suite.css']) cpSync(p('veil-vpn', f), path.join(www, f));
+for (const f of ['app.css', 'app.js', 'connect-target.js', 'economics.js', 'icon.svg', 'firm-suite.js', 'firm-suite.css']) cpSync(p('veil-vpn', f), path.join(www, f));
 writeFileSync(path.join(www, 'index.html'), html);
 copyI18n(www);
 
