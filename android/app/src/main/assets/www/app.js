@@ -170,7 +170,7 @@ if (EXT) document.documentElement.classList.add('ext');
 
 // ---------------------------------------------------------------- settings
 const SET_KEY = 'veil-vpn-settings';
-const DEFAULT_SET = { block: true, alerts: true, kill: true, tor: false, auto: false, earn: true, proto: 'wireguard', vless: false, shadowsocks: false, ws: false };
+const DEFAULT_SET = { block: true, geo: false, alerts: true, kill: true, tor: false, auto: false, earn: true, proto: 'wireguard', vless: false, shadowsocks: false, ws: false };
 // Protocols: the label in the status line and a one-line hint under the Settings row.
 const PROTOS = {
   wireguard: ['WireGuard', 'WireGuard: fastest, modern cryptography'],
@@ -375,6 +375,7 @@ async function loadAd() {
   if (!a) return;
   // VEIL Premium (server-side only): no ad at all.
   $('.ad').hidden = !!a.premium;
+  if ($('#premium-row')) $('#premium-row').hidden = !a.premium;
   if (a.premium) { currentAd = null; return; }
   currentAd = a;
   $('#ad-body').innerHTML = `<span class="ad-logo">${a.mark}</span><p><strong>${a.title}</strong>${a.body}</p>`;
@@ -537,8 +538,8 @@ $$('[data-set]').forEach((el) => {
     if (k === 'vless' || k === 'shadowsocks' || k === 'ws') paintDevices();
     // Tor and tracker blocking are set per connection: the app reconnects to apply them.
     if (k === 'block') paintShield();
-    if ((k === 'tor' || k === 'block') && conn.state === 'on') {
-      toast(k === 'block' ? (SET.block ? 'Tracker blocking on' : 'Tracker blocking off') : SET.tor ? 'Reconnecting through Tor' : 'Leaving Tor');
+    if ((k === 'tor' || k === 'block' || k === 'geo') && conn.state === 'on') {
+      toast(k === 'block' ? (SET.block ? 'Tracker blocking on' : 'Tracker blocking off') : k === 'geo' ? (SET.geo ? 'Geo routing on' : 'Geo routing off') : SET.tor ? 'Reconnecting through Tor' : 'Leaving Tor');
       if (LIVE) setTimeout(async () => { try { conn = await api.state(); paintConn(); } catch { /* next poll */ } }, 2500);
       else paintConn();
     }
