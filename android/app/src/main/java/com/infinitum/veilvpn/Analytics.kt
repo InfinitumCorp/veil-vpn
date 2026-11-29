@@ -6,44 +6,78 @@ import com.amplitude.android.AutocaptureOption
 import com.amplitude.android.Configuration
 import com.amplitude.android.TrackingOptions
 import com.amplitude.core.ServerZone
+import com.amplitude.core.events.BaseEvent
+import com.amplitude.core.platform.Plugin
 
 /**
- * Privacy-first Amplitude Android SDK. Public API key only (not the Secret key).
- * Sessions, app lifecycles and screen views only. No element/frustration
- * autocapture, no remote config, no IP or precise-location fields.
- * Does not change any existing screen or layout.
+ * Amplitude product analytics: app opens and sessions, nothing else.
+ *
+ * VEIL is a privacy VPN, so this never sees what the person does with the tunnel: no visited
+ * hosts, no IP addresses (theirs or a server's), no VPN location, protocol or account. Only the
+ * SDK's own lifecycle and session events are sent, and [Allowlist] drops any other event and
+ * strips every event and user property before it leaves the device. No user is ever identified.
+ *
+ * The key below is Infinitum's public client key (it ships in every client); the Secret key never
+ * leaves the server side.
  */
 object Analytics {
-    const val API_KEY = "756c0bc80c5cb27386bfd7b2b13196c8"
+    private const val PUBLIC_API_KEY = "756c0bc80c5cb27386bfd7b2b13196c8"
+    private var amplitude: Amplitude? = null
 
-    @Volatile
-    private var client: Amplitude? = null
-
-    fun start(context: Context) {
-        if (client != null) return
-        val tracking = TrackingOptions()
-            .disableIpAddress()
-            .disableCity()
-            .disableDma()
-            .disableLatLng()
-            .disableAdid()
-            .disableAppSetId()
-        val config = Configuration(
-            apiKey = API_KEY,
-            context = context.applicationContext,
+    fun start(ctx: Context) {
+        if (amplitude != null) return
+        amplitude = Amplitude(Configuration(
+            apiKey = PUBLIC_API_KEY,
+            context = ctx.applicationContext,
             serverZone = ServerZone.US,
-            trackingOptions = tracking,
+            // App open (lifecycle) and sessions only: no screen views, deep links (they carry the
+            // Cumulus ID sign-in code), element interactions or other autocapture.
+            autocapture = setOf(AutocaptureOption.SESSIONS, AutocaptureOption.APP_LIFECYCLES),
+            trackingOptions = TrackingOptions()
+                .disableIpAddress()
+                .disableCity()
+                .disableDma()
+                .disableLatLng()
+                .disableAdid()
+                .disableCarrier(),
             useAdvertisingIdForDeviceId = false,
             useAppSetIdForDeviceId = false,
             locationListening = false,
             enableDiagnostics = false,
             enableAutocaptureRemoteConfig = false,
-            autocapture = setOf(
-                AutocaptureOption.SESSIONS,
-                AutocaptureOption.APP_LIFECYCLES,
-                AutocaptureOption.SCREEN_VIEWS,
-            ),
+        )).also { it.add(Allowlist) }
+    }
+
+    /** Last line of defence: only lifecycle and session events, with no properties at all. */
+    private object Allowlist : Plugin {
+        override val type = Plugin.Type.Enrichment
+        override lateinit var amplitude: com.amplitude.core.Amplitude
+        private val allowed = setOf(
+            "[Amplitude] Application Opened",
+            "[Amplitude] Application Backgrounded",
+            "[Amplitude] Application Installed",
+            "[Amplitude] Application Updated",
+            "session_start",
+            "session_end",
         )
-        client = Amplitude(config)
+
+        override fun execute(event: BaseEvent): BaseEvent? {
+            if (event.eventType !in allowed) return null
+            event.userId = null
+            event.eventProperties = null
+            event.userProperties = null
+            event.groups = null
+            event.groupProperties = null
+            event.ip = null
+            event.country = null
+            event.region = null
+            event.city = null
+            event.dma = null
+            event.locationLat = null
+            event.locationLng = null
+            event.adid = null
+            event.carrier = null
+            return event
+        }
     }
 }
