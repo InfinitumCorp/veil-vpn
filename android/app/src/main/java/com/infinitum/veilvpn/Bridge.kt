@@ -94,11 +94,13 @@ class Bridge(
         "manual" -> {
             val mode = p.getString("mode")
             val proxyMode = mode == "vless" || mode == "vless-ws" || mode == "shadowsocks" || mode == "shadowsocks-ws"
-            api.call("POST", "/v1/connect", JSONObject()
+            val body = JSONObject()
                 .put("server", p.getString("server")).put("mode", mode).put("manual", true)
                 .put("publicKey", p.optString("publicKey", ""))
                 .put("tor", if (proxyMode) false else prefs.getBoolean("tor", false))
-                .put("block", prefs.getBoolean("block", true))).toString()
+                .put("block", prefs.getBoolean("block", true))
+            if (prefs.getBoolean("geo", false)) body.put("geo", true)
+            api.call("POST", "/v1/connect", body).toString()
         }
         "settings" -> JSONObject()
             .put("proto", Vpn.chosenProtocol(ctx))
@@ -107,15 +109,16 @@ class Bridge(
             .put("auto", prefs.getBoolean("auto", false))
             .put("tor", prefs.getBoolean("tor", false))
             .put("block", prefs.getBoolean("block", true))
+            .put("geo", prefs.getBoolean("geo", false))
             .put("alerts", prefs.getBoolean("alerts", true))
             .toString()
         "setting" -> {
             when (val k = p.getString("key")) {
                 "earn", "auto" -> prefs.edit().putBoolean(k, p.getBoolean("value")).apply()
                 "alerts" -> { prefs.edit().putBoolean(k, p.getBoolean("value")).apply(); NetworkGuard.register(ctx) }
-                "tor", "block" -> {
+                "tor", "block", "geo" -> {
                     prefs.edit().putBoolean(k, p.getBoolean("value")).apply()
-                    // Re-register with the node so it updates this device's Tor and blocking settings.
+                    // Re-register with the node so it updates this device's Tor, blocking, and geo settings.
                     val server = Vpn.server
                     if (Vpn.state != "off" && server != null) runCatching { Vpn.connect(ctx, server, reconnect = true) }
                 }
@@ -146,8 +149,10 @@ class Bridge(
     private suspend fun connect(server: String): String {
         if (Vpn.chosenProtocol(ctx) == "ikev2") {
             // Android asks once whether VEIL may add its IKEv2 profile (the system's own dialog).
-            val r = api.call("POST", "/v1/connect", JSONObject().put("server", server).put("mode", "ikev2")
-                .put("tor", prefs.getBoolean("tor", false)).put("block", prefs.getBoolean("block", true)))
+            val ikeBody = JSONObject().put("server", server).put("mode", "ikev2")
+                .put("tor", prefs.getBoolean("tor", false)).put("block", prefs.getBoolean("block", true))
+            if (prefs.getBoolean("geo", false)) ikeBody.put("geo", true)
+            val r = api.call("POST", "/v1/connect", ikeBody)
             val consent = Ikev2.provision(ctx, r.getJSONObject("ikev2"))
             if (consent != null && !askVpnPermission(consent)) throw ApiError("vpn_permission_denied")
         } else if (!askVpnPermission(null)) throw ApiError("vpn_permission_denied")
