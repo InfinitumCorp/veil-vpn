@@ -63,11 +63,13 @@ final class VeilModel {
     private var lastAlertAt: Date?
     private var sceneActive = true
     private var uiTest = false
+    private let platform: String
+    /// HRVST usage collection (VEIL VPN allowlist). Nil when the build names no HRVST server.
+    private let usage: HRVSTUsage?
 
     init() {
         let isUITest = CommandLine.arguments.contains("-veil-ui-test")
         uiTest = isUITest
-        let platform: String
         #if os(macOS)
         platform = "macos"
         #else
@@ -99,12 +101,21 @@ final class VeilModel {
             settings = VeilSettings(json: data)
         }
         selectedID = defaults.string(forKey: "veil-vpn-server")
+        let hrvst = isUITest ? nil : VeilUsage.endpoint(Bundle.main.object(forInfoDictionaryKey: "VEILHRVSTURL") as? String)
+        usage = hrvst.map { HRVSTUsage(app: VeilUsage.app, endpoint: $0, transport: URLSessionTransport(), token: { KeychainStore.cumulusToken() }) }
+    }
+
+    private func record(_ name: String, _ props: [String: VeilUsage.Prop] = [:]) {
+        guard let usage else { return }
+        Task { await usage.trackVeil(name, props) }
     }
 
     func boot() async {
         guard !booted else { return }
         booted = true
         if uiTest { return }
+        if let usage { await usage.enable() }
+        record("app_open", ["surface": .text(platform)])
         await reloadAccount()
         AdMobAds.shared.setPremium(premium)
         AdMobAds.shared.start()
@@ -116,10 +127,16 @@ final class VeilModel {
         Task { await poll() }
     }
 
-    func setScene(active: Bool) { sceneActive = active }
+    func setScene(active: Bool) {
+        sceneActive = active
+        if !active, let usage { Task { await usage.flush() } }
+    }
 
     func togglePower() async {
         if link.state != .off {
+            if let since = link.sinceDate {
+                record("disconnect", ["minutes": .number(Date().timeIntervalSince(since) / 60)])
+            }
             await tunnels.disconnect()
             link = TunnelSnapshot(server: selectedID, region: link.region, proto: settings.tunnelProto)
             AdMobAds.shared.naturalBreak()
@@ -162,10 +179,12 @@ final class VeilModel {
                 link.proto = "wireguard"
             }
             defaults.set(server.id, forKey: "veil-vpn-server")
+            record("connect", ["protocol": .text(link.proto), "tor": .bool(link.tor), "block": .bool(settings.block)])
             await persistToken()
             await loadAd()
         } catch {
             link.state = .off
+            record("connect_failed", ["reason": .text((error as? VeilAPIError)?.code ?? "network_unreachable")])
             show(Self.message(error))
         }
     }
@@ -216,6 +235,9 @@ final class VeilModel {
         case "ws": settings.ws.toggle()
         default: break
         }
+        if let value = Self.settingValue(key, settings) {
+            record("setting", ["key": .text(key), "value": .bool(value)])
+        }
         let offered = ManualSetup.deviceModes(vless: settings.vless, shadowsocks: settings.shadowsocks, webSocket: settings.ws)
         if !offered.contains(where: { $0.0 == deviceMode }) { deviceMode = "wireguard" }
         saveSettings()
@@ -232,6 +254,7 @@ final class VeilModel {
         guard next != settings.tunnelProto else { return }
         settings.proto = next
         saveSettings()
+        record("setting", ["key": .text("proto"), "value": .text(next)])
         if link.state != .off {
             await togglePower()
             await togglePower()
@@ -416,6 +439,21 @@ final class VeilModel {
         Task {
             try? await Task.sleep(nanoseconds: 2_400_000_000)
             if toast == text { toast = nil }
+        }
+    }
+
+    private static func settingValue(_ key: String, _ s: VeilSettings) -> Bool? {
+        switch key {
+        case "block": return s.block
+        case "alerts": return s.alerts
+        case "kill": return s.kill
+        case "tor": return s.tor
+        case "auto": return s.auto
+        case "earn": return s.earn
+        case "vless": return s.vless
+        case "shadowsocks": return s.shadowsocks
+        case "ws": return s.ws
+        default: return nil
         }
     }
 

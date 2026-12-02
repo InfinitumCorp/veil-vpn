@@ -377,3 +377,109 @@ final class AdMobPolicyTests: XCTestCase {
         XCTAssertEqual(ad.id, "a1")
     }
 }
+
+private final class Box<T>: @unchecked Sendable {
+    var value: T
+    init(_ value: T) { self.value = value }
+}
+
+final class HRVSTUsageTests: XCTestCase {
+    private func json(_ request: HTTPRequest) -> [String: Any] {
+        (try? JSONSerialization.jsonObject(with: request.body ?? Data())) as? [String: Any] ?? [:]
+    }
+
+    func testCleanFollowsTheOfficialCollector() {
+        XCTAssertTrue(HRVSTUsage.isEventName("connect"))
+        XCTAssertFalse(HRVSTUsage.isEventName("Connect"))
+        XCTAssertFalse(HRVSTUsage.isEventName("1x"))
+        XCTAssertTrue(HRVSTUsage.isBlocked("email"))
+        XCTAssertTrue(HRVSTUsage.isBlocked("home_ip"))
+        XCTAssertTrue(HRVSTUsage.isBlocked("homeaddress"))
+        XCTAssertFalse(HRVSTUsage.isBlocked("protocol"))
+        let cleaned = HRVSTUsage.clean([
+            "protocol": .text("wireguard"),
+            "email": .text("a@b.c"),
+            "long": .text(String(repeating: "x", count: 81)),
+            "Bad": .bool(true),
+            "nan": .number(.nan),
+        ])
+        XCTAssertEqual(cleaned, ["protocol": .text("wireguard")])
+        XCTAssertNil(HRVSTUsage.clean(["email": .text("x")]))
+    }
+
+    func testVeilAllowlistDropsEverythingElse() {
+        XCTAssertNil(VeilUsage.props("visited_site", ["host": .text("example.com")]))
+        XCTAssertEqual(VeilUsage.props("connect", ["protocol": .text("wireguard"), "tor": .bool(true), "server": .text("ams")]),
+                       ["protocol": .text("wireguard"), "tor": .bool(true)])
+        XCTAssertEqual(VeilUsage.props("connect", ["protocol": .text("10.0.0.1")]), [:])
+        XCTAssertEqual(VeilUsage.props("disconnect", ["minutes": .number(9_999)]), ["minutes": .number(1440)])
+        XCTAssertEqual(VeilUsage.props("connect_failed", ["reason": .text("Has Spaces")]), [:])
+        XCTAssertEqual(VeilUsage.props("setting", ["key": .text("kill"), "value": .text("free text")]), ["key": .text("kill")])
+        XCTAssertEqual(VeilUsage.props("app_open", ["surface": .text("ios")]), ["surface": .text("ios")])
+    }
+
+    func testEndpointNeedsHTTPS() {
+        XCTAssertNil(VeilUsage.endpoint(nil))
+        XCTAssertNil(VeilUsage.endpoint(""))
+        XCTAssertNil(VeilUsage.endpoint("http://hrvst.example"))
+        XCTAssertEqual(VeilUsage.endpoint("https://hrvst.example/")?.absoluteString, "https://hrvst.example/v1/usage")
+    }
+
+    func testNothingIsSentWithoutACumulusToken() async {
+        let calls = Box(0)
+        let transport = ScriptedTransport { _ in calls.value += 1; return HTTPResponse(status: 200, body: Data("{}".utf8)) }
+        let usage = HRVSTUsage(app: "veil-vpn", endpoint: URL(string: "https://hrvst.example/v1/usage")!, transport: transport, token: { nil })
+        await usage.trackVeil("connect", ["protocol": .text("wireguard")])
+        await usage.flush()
+        let waiting = await usage.waiting
+        XCTAssertEqual(calls.value, 0)
+        XCTAssertEqual(waiting, 1)
+    }
+
+    func testRecordThenEventsWithBearerToken() async {
+        let requests = Box<[HTTPRequest]>([])
+        let transport = ScriptedTransport { request in requests.value.append(request); return HTTPResponse(status: 200, body: Data("{}".utf8)) }
+        let usage = HRVSTUsage(app: "veil-vpn", endpoint: URL(string: "https://hrvst.example/v1/usage/")!, transport: transport, token: { "cid.token" })
+        await usage.trackVeil("connect", ["protocol": .text("ikev2"), "block": .bool(true)])
+        await usage.flush()
+        let paths = requests.value.map(\.url.absoluteString)
+        XCTAssertEqual(paths.first, "https://hrvst.example/v1/usage/consents")
+        XCTAssertTrue(paths.contains("https://hrvst.example/v1/usage/events"))
+        XCTAssertTrue(requests.value.allSatisfy { $0.headers["authorization"] == "Bearer cid.token" && $0.method == "POST" })
+        let body = json(requests.value.first { $0.url.path.hasSuffix("/events") }!)
+        XCTAssertEqual(body["app"] as? String, "veil-vpn")
+        let events = body["events"] as? [[String: Any]] ?? []
+        XCTAssertEqual(events.count, 1)
+        XCTAssertEqual(events.first?["name"] as? String, "connect")
+        XCTAssertEqual((events.first?["props"] as? [String: Any])?["protocol"] as? String, "ikev2")
+        let waiting = await usage.waiting
+        XCTAssertEqual(waiting, 0)
+    }
+
+    func testFailedBatchIsKeptAndMalformedBatchIsDropped() async {
+        let status = Box(503)
+        let transport = ScriptedTransport { request in
+            request.url.path.hasSuffix("/consents") ? HTTPResponse(status: 200, body: Data("{}".utf8)) : HTTPResponse(status: status.value, body: Data())
+        }
+        let usage = HRVSTUsage(app: "veil-vpn", endpoint: URL(string: "https://hrvst.example/v1/usage")!, transport: transport, token: { "t" })
+        await usage.trackVeil("sign_in")
+        await usage.flush()
+        var waiting = await usage.waiting
+        XCTAssertEqual(waiting, 1)
+        status.value = 400
+        await usage.flush()
+        waiting = await usage.waiting
+        XCTAssertEqual(waiting, 0)
+    }
+
+    func testQueueHoldsAtMostOneHundred() async {
+        let transport = ScriptedTransport { _ in HTTPResponse(status: 200, body: Data()) }
+        let usage = HRVSTUsage(app: "veil-vpn", endpoint: URL(string: "https://hrvst.example/v1/usage")!, transport: transport, token: { nil })
+        for _ in 0..<130 { await usage.trackVeil("pass_unlocked") }
+        let waiting = await usage.waiting
+        XCTAssertEqual(waiting, 100)
+        await usage.clear()
+        let cleared = await usage.waiting
+        XCTAssertEqual(cleared, 0)
+    }
+}

@@ -59,6 +59,8 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>VEILHRVSTURL</key>
+	<string>$(VEIL_HRVST_URL)</string>
 	<key>VEILControlURL</key>
 	<string>$(VEIL_CONTROL_URL)</string>
 </dict>

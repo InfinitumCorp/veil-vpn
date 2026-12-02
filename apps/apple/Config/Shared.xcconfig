@@ -6,6 +6,9 @@ VEIL_CONTROL_URL = https:/$()/api.infinitumveilvpn.app
 VEIL_ADMOB_APP_ID = ca-app-pub-3940256099942544~1458002511
 VEIL_ADMOB_BANNER_ID = ca-app-pub-3940256099942544/2934735716
 VEIL_ADMOB_INTERSTITIAL_ID = ca-app-pub-3940256099942544/4411468910
+// HRVST usage collection (Infinitum user file). The HRVST server's https origin, written like
+// VEIL_CONTROL_URL (https:/$()/host). Empty: nothing is collected. No host is invented here.
+VEIL_HRVST_URL =
 PRODUCT_NAME = $(TARGET_NAME)
 SWIFT_VERSION = 5.0
 IPHONEOS_DEPLOYMENT_TARGET = 17.0
