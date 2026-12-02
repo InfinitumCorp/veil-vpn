@@ -64,6 +64,7 @@ object NetworkGuard {
             when ((caps.transportInfo as? WifiInfo)?.currentSecurityType) {
                 WifiInfo.SECURITY_TYPE_OPEN -> risk = "open"
                 WifiInfo.SECURITY_TYPE_WEP -> risk = "wep"
+                else -> Unit // WPA2 / WPA3 / enterprise and the rest are not flagged
             }
         }
         if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)) risk = "captive"

@@ -1,5 +1,6 @@
 package com.infinitum.veilvpn
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.net.TrafficStats
 import android.os.Process
@@ -58,6 +59,8 @@ object Vpn {
         return if (p == "ikev2" && Ikev2.supported()) "ikev2" else "wireguard"
     }
 
+    // GoBackend is built from the application context (see backend()), which lives as long as the process.
+    @SuppressLint("StaticFieldLeak")
     private var backend: GoBackend? = null
     private var peerKey: Key? = null
     private var assignedIp: String? = null
