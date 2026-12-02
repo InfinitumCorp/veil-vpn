@@ -98,6 +98,9 @@ Branch `feat/veil-vpn-12h-claude-build`. Newest first.
   phone's existing `com.infinitum.veilvpn.debug` was signed with a different debug key); not uninstalled
   (would wipe its data). Existing install still running, no FATAL EXCEPTION in logcat.
 
+- Round check 2026-12-03: `npm test` 82 (81 pass, 1 Linux-only skip), `deploy/api` worker tests 24/24, and
+  `node scripts/product-site.mjs` regenerates `site/` with no diff, so the hand-edited privacy page matches its source.
+
 ## Open
 
 - HRVST host for production builds (`HRVST_URL`) and `HRVST_USAGE_ORIGINS` on the HRVST server.
@@ -105,5 +108,3 @@ Branch `feat/veil-vpn-12h-claude-build`. Newest first.
   token. Until sign-in returns on some surface, HRVST collects nothing from VEIL VPN. The same decision
   covers Cumulus ID sign-in on iOS / macOS, which would store `cid-token`.
 - VEIL VPN's own AdMob app and ad units (Android and iOS) before store builds.
-- `site/privacy.html` was edited by hand to match `site/privacy-body.html`; regenerate with
-  `node scripts/product-site.mjs` to confirm.
