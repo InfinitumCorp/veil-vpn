@@ -4,6 +4,11 @@ Branch `feat/veil-vpn-12h-claude-build`. Newest first.
 
 ## 2 December 2026
 
+- **HRVST check at HRVST `445eba5`.** `veil-vpn/hrvst-usage.js` and the Android copy are byte-identical to
+  HRVST's committed `src/collector/hrvst-usage.js` (its worktree copy differs only by CRLF). Nothing to re-copy.
+  `npm test`: 81 pass, 1 skipped; Android `assembleDebug testDebugUnitTest`: BUILD SUCCESSFUL. AdMob still uses
+  Google TEST ids.
+
 - **HRVST collector re-copied at HRVST `c59050e`** (adds `assign()` for `POST /v1/usage/assign`; VEIL does
   not use it). Still started with `auto: false`.
 - **HRVST `screen.view`.** Tab changes (connect, servers, earn, revenue, settings) go to HRVST as the catalog
