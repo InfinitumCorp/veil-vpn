@@ -10,11 +10,15 @@ import Foundation
 /// location keys dropped, strings over 80 characters dropped, at most 100 events waiting, flush at 20
 /// or after 15 s, retry after 30 s, a batch the server calls malformed (400 / 413) is dropped.
 /// Nothing is sent without the person's Cumulus ID token.
+/// Like the collector (HRVST `bc29d4e`), events not sent before the app closes wait on the device
+/// (`hrvst-usage:q:<app>`, at most 100, none older than 7 days) and go out on the next launch with their
+/// original event ids; `clear()` (sign-out, erase) empties that store.
 public actor HRVSTUsage {
     public static let flushAfter: TimeInterval = 15
     public static let retryAfter: TimeInterval = 30
     public static let flushAt = 20
     public static let maxQueue = 100
+    public static let keepFor: TimeInterval = 7 * 24 * 60 * 60
 
     static let blockedWords: [String] = [
         "email", "mail", "phone", "tel", "name", "address", "addr", "ip", "lat", "lng", "lon", "latitude", "longitude",
@@ -23,7 +27,7 @@ public actor HRVSTUsage {
     ]
     static let blockedInside = blockedWords.filter { $0.count >= 4 }
 
-    public enum Value: Equatable, Sendable {
+    public enum Value: Equatable, Sendable, Codable {
         case bool(Bool)
         case number(Double)
         case text(String)
@@ -34,9 +38,25 @@ public actor HRVSTUsage {
             case .text(let s): return s
             }
         }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.singleValueContainer()
+            if let b = try? c.decode(Bool.self) { self = .bool(b) }
+            else if let n = try? c.decode(Double.self) { self = .number(n) }
+            else { self = .text(try c.decode(String.self)) }
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.singleValueContainer()
+            switch self {
+            case .bool(let b): try c.encode(b)
+            case .number(let n): try c.encode(n)
+            case .text(let s): try c.encode(s)
+            }
+        }
     }
 
-    public struct Event: Equatable, Sendable {
+    public struct Event: Equatable, Sendable, Codable {
         public var name: String
         public var at: String
         public var props: [String: Value]?
@@ -55,8 +75,22 @@ public actor HRVSTUsage {
     private var recordFailedAt: Date?
     private var sendFailedAt: Date?
     private var scheduled: Task<Void, Never>?
+    private let store: HRVSTQueueStore?
+    private let owner: (@Sendable () -> String?)?
+    /// What an earlier launch left: merged into the queue once that same owner is signed in, else dropped.
+    private var restored: Saved?
 
-    public init(app: String, endpoint: URL, transport: HTTPTransport, token: @escaping @Sendable () -> String?, now: @escaping @Sendable () -> Date = { Date() }) {
+    struct Saved: Codable, Equatable {
+        var owner: String
+        var events: [Event]
+    }
+
+    /// `store`: where unsent events wait between launches. `nil` keeps them in memory only.
+    /// `owner`: a SHA-256 (hex) of the Cumulus ID username, never the username. Like the collector, nothing is
+    /// kept on the device without one, and what is kept goes out only when that same person is signed in.
+    public init(app: String, endpoint: URL, transport: HTTPTransport, token: @escaping @Sendable () -> String?,
+                now: @escaping @Sendable () -> Date = { Date() }, store: HRVSTQueueStore? = nil,
+                owner: (@Sendable () -> String?)? = nil) {
         self.app = app
         var raw = endpoint.absoluteString
         while raw.hasSuffix("/") { raw.removeLast() }
@@ -64,7 +98,57 @@ public actor HRVSTUsage {
         self.transport = transport
         self.token = token
         self.now = now
+        self.store = store
+        self.owner = owner
+        self.restored = Self.restore(store, now: now())
+        if restored == nil { store?.save(nil) }   // nothing valid was left: drop a stale or damaged entry
     }
+
+    /// The store key the collector uses in `localStorage`.
+    public static func storeKey(_ app: String) -> String { "hrvst-usage:q:\(app)" }
+
+    /// Saved events that are still valid: a known name shape, not older than 7 days, the newest 100.
+    static func restore(_ store: HRVSTQueueStore?, now: Date) -> Saved? {
+        guard let data = store?.load(), let saved = try? JSONDecoder().decode(Saved.self, from: data), !saved.owner.isEmpty else { return nil }
+        let oldest = now.addingTimeInterval(-keepFor)
+        let kept = saved.events.filter { e in
+            guard isEventName(e.name), let at = parseStamp(e.at) else { return false }
+            return at >= oldest
+        }
+        return kept.isEmpty ? nil : Saved(owner: saved.owner, events: Array(kept.suffix(maxQueue)))
+    }
+
+    private func currentOwner() -> String? {
+        guard let o = owner?(), !o.isEmpty else { return nil }
+        return o
+    }
+
+    /// Writes what waits (the earlier launch's events first). Without an owner nothing is kept on the device.
+    private func persist() {
+        guard let store else { return }
+        let who = currentOwner() ?? restored?.owner
+        var events = queue
+        if let r = restored, r.owner == who { events = r.events + events }
+        guard let who, !events.isEmpty, let data = try? JSONEncoder().encode(Saved(owner: who, events: Array(events.suffix(Self.maxQueue)))) else {
+            store.save(nil)
+            return
+        }
+        store.save(data)
+    }
+
+    /// Once someone is signed in: the earlier launch's events join the queue if they are that person's, else go.
+    private func adoptRestored() {
+        guard let r = restored, let who = currentOwner() else { return }
+        if who == r.owner {
+            queue = r.events + queue
+            if queue.count > Self.maxQueue { queue.removeFirst(queue.count - Self.maxQueue) }
+        }
+        restored = nil
+        persist()
+    }
+
+    /// The collector's `isEnabled()`: a Cumulus ID token is present.
+    public var isEnabled: Bool { token() != nil }
 
     static func isEventName(_ name: String) -> Bool {
         name.range(of: "^[a-z][a-z0-9_.:-]{0,63}$", options: .regularExpression) != nil
@@ -104,11 +188,20 @@ public actor HRVSTUsage {
         return f.string(from: date)
     }
 
+    static func parseStamp(_ text: String) -> Date? {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f.date(from: text) { return d }
+        f.formatOptions = [.withInternetDateTime]
+        return f.date(from: text)
+    }
+
     /// Record one action. Queues until a Cumulus ID token is present.
     public func track(_ name: String, _ props: [String: Value]? = nil) async {
         guard Self.isEventName(name) else { return }
         queue.append(Event(name: name, at: Self.stamp(now()), props: Self.clean(props), eid: Self.eventID()))
         if queue.count > Self.maxQueue { queue.removeFirst(queue.count - Self.maxQueue) }
+        persist()
         guard token() != nil else { return }
         _ = await enable()
         let failing = sendFailedAt.map { now().timeIntervalSince($0) < Self.retryAfter } ?? false
@@ -137,7 +230,9 @@ public actor HRVSTUsage {
     public func flush() async {
         scheduled?.cancel()
         scheduled = nil
-        guard token() != nil, !queue.isEmpty else { return }
+        guard token() != nil else { return }
+        adoptRestored()
+        guard !queue.isEmpty else { return }
         let batch = Array(queue.prefix(Self.maxQueue))
         queue.removeFirst(batch.count)
         let events: [[String: Any]] = batch.map { e in
@@ -149,12 +244,15 @@ public actor HRVSTUsage {
         do {
             _ = try await post("/events", ["app": app, "events": events])
             sendFailedAt = nil
+            persist()
         } catch let error as VeilAPIError where error.code == "400" || error.code == "413" {
+            persist()
             return
         } catch {
             sendFailedAt = now()
             queue.insert(contentsOf: batch, at: 0)
             if queue.count > Self.maxQueue { queue.removeLast(queue.count - Self.maxQueue) }
+            persist()
             schedule(Self.retryAfter)
         }
     }
@@ -162,6 +260,8 @@ public actor HRVSTUsage {
     /// Drop waiting events (after the person erased their user file, or signed out).
     public func clear() {
         queue = []
+        restored = nil
+        persist()
         scheduled?.cancel()
         scheduled = nil
         recorded = false
@@ -194,5 +294,30 @@ public actor HRVSTUsage {
         ))
         guard (200..<300).contains(response.status) else { throw VeilAPIError(String(response.status)) }
         return response
+    }
+}
+
+/// Where unsent HRVST events wait between launches (the collector uses `localStorage`).
+public protocol HRVSTQueueStore: Sendable {
+    func load() -> Data?
+    /// `nil` removes the saved queue.
+    func save(_ data: Data?)
+}
+
+/// `UserDefaults` under the collector's key. Holds event names, times, ids and allowlisted props only;
+/// the Cumulus ID token stays in the Keychain.
+public final class UserDefaultsQueueStore: HRVSTQueueStore, @unchecked Sendable {
+    private let defaults: UserDefaults
+    private let key: String
+
+    public init(app: String, defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.key = HRVSTUsage.storeKey(app)
+    }
+
+    public func load() -> Data? { defaults.data(forKey: key) }
+
+    public func save(_ data: Data?) {
+        if let data { defaults.set(data, forKey: key) } else { defaults.removeObject(forKey: key) }
     }
 }

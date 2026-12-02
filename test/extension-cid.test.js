@@ -85,7 +85,10 @@ test('extension: Sign in / Create a Cumulus ID, then sign out', async () => {
   assert.equal(acct.signedIn, true); assert.equal(acct.profile.email, 'alice@cumuluscloud.app');
   assert.ok(closed.includes(2));
   assert.deepEqual(await handlers.me(), { ok: 1 });
-  assert.deepEqual(await handlers.hrvstToken(), { token: 'cid-access-token-0123456789' });
+  const ht = await handlers.hrvstToken();
+  assert.equal(ht.token, 'cid-access-token-0123456789');
+  assert.match(ht.owner, /^[a-f0-9]{64}$/);   // a hash of the username, never the username
+  assert.doesNotMatch(JSON.stringify(ht), /alice/i);
 
   await handlers.signOut();
   assert.equal((await handlers.account()).signedIn, false);

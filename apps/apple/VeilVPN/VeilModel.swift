@@ -102,7 +102,7 @@ final class VeilModel {
         }
         selectedID = defaults.string(forKey: "veil-vpn-server")
         let hrvst = isUITest ? nil : VeilUsage.endpoint(Bundle.main.object(forInfoDictionaryKey: "VEILHRVSTURL") as? String)
-        usage = hrvst.map { HRVSTUsage(app: VeilUsage.app, endpoint: $0, transport: URLSessionTransport(), token: { KeychainStore.cumulusToken() }) }
+        usage = hrvst.map { HRVSTUsage(app: VeilUsage.app, endpoint: $0, transport: URLSessionTransport(), token: { KeychainStore.cumulusToken() }, store: UserDefaultsQueueStore(app: VeilUsage.app)) }
     }
 
     private func record(_ name: String, _ props: [String: VeilUsage.Prop] = [:]) {

@@ -2,7 +2,8 @@
 //
 // Uses only Infinitum HRVST's official collector, `hrvst-usage.js` (window.HRVSTUsage), copied
 // unchanged from the HRVST repo (src/collector/hrvst-usage.js), and its API (README, "Usage
-// collection"): init({ app, endpoint, token }), track(name, props), and the "cumulus-id" event.
+// collection"): init({ app, endpoint, token, owner }), track(name, props), screen(route), and the
+// "cumulus-id" event.
 //
 // What VEIL VPN sends is deliberately thinner than what the collector allows. Each event has an
 // allowlist of properties below; anything else is dropped here before the collector sees it.
@@ -56,34 +57,54 @@ export function usageProps(name, props = {}) {
   return out;
 }
 
+const OWNER = /^[a-f0-9]{64}$/;
+
 /**
  * Start collection. `fetchToken` asks the app's backend (extension worker or Android bridge) for the
- * person's Cumulus ID access token: `{ token }`, or `{ token: null }` when signed out. The collector
- * reads the token synchronously, so the latest answer is kept here and refreshed by `refresh()`.
+ * person's Cumulus ID access token and owner key: `{ token, owner }`, or `{ token: null }` when signed
+ * out. `owner` is a SHA-256 (hex) of the Cumulus ID username, never the username itself; the collector
+ * keeps unsent events on the device under it and sends them later only to that same person. Without an
+ * owner nothing is kept on the device. The collector reads both synchronously, so the latest answer is
+ * kept here and refreshed by `refresh()`.
  */
 export function startUsage({ endpoint, fetchToken, surface, collector = globalThis.HRVSTUsage, target = globalThis }) {
   const off = { track() {}, screen() {}, refresh: async () => null, active: false };
   if (!endpoint || !collector?.init || typeof fetchToken !== 'function') return off;
   let token = null;
+  let owner = null;
   let first = true;
   // auto: false — no automatic error, web-vitals or campaign capture. Everything VEIL sends goes through
   // track() below and its allowlist; the HRVST collector would otherwise add events of its own.
-  const usage = collector.init({ app: APP, endpoint: `${String(endpoint).replace(/\/+$/, '')}/v1/usage`, token: () => token, auto: false });
+  const usage = collector.init({ app: APP, endpoint: `${String(endpoint).replace(/\/+$/, '')}/v1/usage`, token: () => token, owner: () => (token ? owner : null), auto: false });
 
   async function refresh() {
     let next = null;
-    try { next = (await fetchToken())?.token || null; } catch { /* backend busy: keep the last answer */ return token; }
+    let who = null;
+    try {
+      const answer = await fetchToken();
+      next = answer?.token || null;
+      who = next && OWNER.test(String(answer?.owner)) ? answer.owner : null;
+    } catch { /* backend busy: keep the last answer */ return token; }
+    // A different person signed in without a sign-out seen here: what waits belongs to the one before.
+    const switched = token && next && owner !== who;
     const signedIn = !token && next;
+    const signedOut = token && !next;
     token = next;
+    owner = who;
     // A sign-in while the interface was open (not the token found at launch).
     if (signedIn && !first) track('sign_in');
     first = false;
-    // The collector listens for "cumulus-id" to create the collection record and send what is queued.
-    if (signedIn && typeof target.dispatchEvent === 'function') target.dispatchEvent(new Event('cumulus-id'));
+    // The collector listens for "cumulus-id": on sign-in it creates the collection record and sends what
+    // is queued; on sign-out it drops what waits on this device, so nothing goes out later under the next
+    // person's sign-in.
+    if ((signedIn || signedOut || switched) && typeof target.dispatchEvent === 'function') target.dispatchEvent(new Event('cumulus-id'));
     return token;
   }
 
+  // Signed out, nothing is recorded (privacy policy, section 04): an event is not even queued, so nothing
+  // waits on the device to go out under a later sign-in.
   function track(name, props) {
+    if (!token) return;
     const p = usageProps(name, props);
     if (p) usage.track(name, Object.keys(p).length ? p : undefined);
   }
@@ -91,7 +112,7 @@ export function startUsage({ endpoint, fetchToken, surface, collector = globalTh
   // Only a change of tab is recorded, and only between known tabs.
   let shown = null;
   function screen(view) {
-    if (!SCREENS.has(view) || view === shown || typeof usage.screen !== 'function') return;
+    if (!token || !SCREENS.has(view) || view === shown || typeof usage.screen !== 'function') return;
     const from = shown;
     shown = view;
     usage.screen(`/${view}`, from ? `/${from}` : undefined);

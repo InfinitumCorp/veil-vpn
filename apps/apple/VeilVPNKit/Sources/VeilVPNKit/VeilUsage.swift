@@ -77,9 +77,10 @@ public enum VeilUsage {
 }
 
 public extension HRVSTUsage {
-    /// Track a VEIL VPN event through the allowlist; unknown events are dropped.
+    /// Track a VEIL VPN event through the allowlist; unknown events are dropped. Signed out, nothing is
+    /// recorded (privacy policy, section 04), so nothing waits on the device for a later sign-in.
     func trackVeil(_ name: String, _ props: [String: VeilUsage.Prop] = [:]) async {
-        guard let cleaned = VeilUsage.props(name, props) else { return }
+        guard isEnabled, let cleaned = VeilUsage.props(name, props) else { return }
         await track(name, cleaned.isEmpty ? nil : cleaned)
     }
 

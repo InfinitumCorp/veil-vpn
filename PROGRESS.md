@@ -74,6 +74,17 @@ Branch `feat/veil-vpn-12h-claude-build`. Newest first.
   Tests: `test/hrvst.test.js` (real collector against a stand-in HRVST) and `test/extension-cid.test.js`.
 - `npm test`: 75 tests, 74 pass, 1 skipped on Windows (Linux Xray smoke test).
 
+- **HRVST collector sync: on-device queue with an owner key** (HRVST `src/collector/hrvst-usage.js` now keeps
+  unsent events in `hrvst-usage:q:<app>` and sends them only to the same signed-in person). `veil-vpn/hrvst-usage.js`
+  and the Android copy are byte-identical to HRVST's file again (checked with `diff`). `veil-vpn/hrvst.js` passes
+  `owner` to the collector and tells it on sign-out or a change of person; nothing is tracked or queued while
+  signed out. The owner is a SHA-256 of the Cumulus ID username, never the username: `hrvstToken` in
+  `extension/background.js` and `CidSignIn.owner()` / `Bridge.kt` on Android return `{ token, owner }`.
+  iOS / macOS: `HRVSTUsage.swift` stores `{ owner, events }` the same way (`owner:` closure, nil = nothing kept);
+  VeilModel passes none yet because the native app has no Cumulus ID username. Tests: `test/hrvst.test.js` and
+  `test/extension-cid.test.js` (owner is a hash, not the name); Swift `HRVSTUsageTests` added, not compiled here.
+  Android `assembleDebug testDebugUnitTest` pass; `npm test`: 82 tests, 81 pass, 1 skipped (Linux only).
+
 ## Open
 
 - HRVST host for production builds (`HRVST_URL`) and `HRVST_USAGE_ORIGINS` on the HRVST server.

@@ -73,7 +73,7 @@ test('hrvst: no server set, or the demo page, collects nothing', () => {
   assert.equal(inits, 0);
 });
 
-test('hrvst: events wait for a Cumulus ID token, then go to HRVST with it', async () => {
+test('hrvst: signed out nothing is recorded; signed in, events go to HRVST with the Cumulus ID token', async () => {
   // A stand-in browser for the official collector.
   const listeners = {};
   const target = { addEventListener: (n, f) => { (listeners[n] ||= []).push(f); }, dispatchEvent: (e) => { for (const f of listeners[e.type] || []) f(e); return true; } };
@@ -97,10 +97,14 @@ test('hrvst: events wait for a Cumulus ID token, then go to HRVST with it', asyn
   await tick();
   usage.track('connect', { protocol: 'wireguard', tor: false, block: true, host: 'example.com' });
   usage.track('not_an_event', { anything: 1 });
-  assert.equal(requests.length, 0);   // signed out: queued on the device, nothing sent
+  usage.screen('servers');
+  assert.equal(requests.length, 0);   // signed out: nothing sent
+  assert.equal(target.HRVSTUsage === collector, true);
 
   token = 'cid-access';
   await usage.refresh();   // signed in while the interface was open
+  usage.track('connect', { protocol: 'wireguard', tor: false, block: true, host: 'example.com' });
+  usage.track('not_an_event', { anything: 1 });
   // A page error and an unhandled rejection: with automatic capture off, the collector records neither.
   target.dispatchEvent({ type: 'error', message: 'boom at https://203.0.113.9/x', filename: 'app.js', lineno: 3 });
   target.dispatchEvent({ type: 'unhandledrejection', reason: new Error('nope') });
@@ -112,10 +116,10 @@ test('hrvst: events wait for a Cumulus ID token, then go to HRVST with it', asyn
   assert.equal(consent.credentials, 'omit');
 
   const sent = requests.filter((r) => r.url === 'https://hrvst.test/v1/usage/events').flatMap((r) => r.body.events);
-  assert.deepEqual(sent.map((e) => e.name), ['app_open', 'connect', 'sign_in']);
-  assert.deepEqual(sent[0].props, { surface: 'android' });
+  // app_open, the connect and the tab change came while signed out and were never recorded.
+  assert.deepEqual(sent.map((e) => e.name), ['sign_in', 'connect']);
+  assert.equal(sent[0].props, undefined);
   assert.deepEqual(sent[1].props, { protocol: 'wireguard', tor: false, block: true });
-  assert.equal(sent[2].props, undefined);
   for (const r of requests) assert.equal(r.auth, 'Bearer cid-access');
   // Each event carries the collector's random id for the server's duplicate check, and nothing else new.
   for (const e of sent) assert.match(e.eid, /^[A-Za-z0-9_-]{8,40}$/);   // the HRVST server's EVENT_ID rule
@@ -174,4 +178,79 @@ test('hrvst: the iOS / macOS allowlist (VeilUsage.swift) matches hrvst.js', () =
   assert.deepEqual(set('screens'), [...SCREENS].sort());
   const swiftEvents = [...swift.matchAll(/^\s+"([a-z_.]+)": \[/gm)].map((x) => x[1]).sort();
   assert.deepEqual(swiftEvents, [...Object.keys(EVENTS), 'screen.view'].sort());
+});
+
+// A stand-in browser with localStorage, for the collector's on-device queue (HRVST bc29d4e).
+function browser(store, fetchImpl) {
+  const listeners = {};
+  const target = {
+    addEventListener: (n, f) => { (listeners[n] ||= []).push(f); },
+    dispatchEvent: (e) => { for (const f of listeners[e.type] || []) f(e); return true; },
+    localStorage: {
+      getItem: (k) => (k in store ? store[k] : null),
+      setItem: (k, v) => { store[k] = String(v); },
+      removeItem: (k) => { delete store[k]; },
+    },
+  };
+  const docListeners = {};
+  const document = { visibilityState: 'visible', addEventListener: (n, f) => { (docListeners[n] ||= []).push(f); } };
+  const timers = [];
+  const sandbox = {
+    window: target, document, fetch: fetchImpl,
+    setTimeout: (f) => { timers.push(f); return timers.length; }, clearTimeout: () => {},
+    Date, JSON, Promise, Error, Number, String, Object, Array, Math, Uint8Array,
+  };
+  vm.runInNewContext(readFileSync(COLLECTOR, 'utf8'), sandbox);
+  const hide = () => { document.visibilityState = 'hidden'; for (const f of docListeners.visibilitychange || []) f(); };
+  return { target, collector: target.HRVSTUsage, timers, hide };
+}
+
+const OWNER_A = 'a'.repeat(64);
+
+test('hrvst: events not sent before closing wait on the device and go out on the next launch with the same ids', async () => {
+  const store = {};
+  // First launch: signed in, but HRVST is unreachable.
+  const down = async () => { throw new Error('offline'); };
+  const first = browser(store, down);
+  const a = startUsage({ endpoint: 'https://hrvst.test', fetchToken: async () => ({ token: 'cid-access', owner: OWNER_A }), surface: 'android', collector: first.collector, target: first.target });
+  await tick();
+  a.track('connect', { protocol: 'wireguard', tor: false, block: true });
+  first.hide();   // the app goes to the background / closes
+  await tick(); await tick();
+  const kept = JSON.parse(store['hrvst-usage:q:veil-vpn'] || '{}');
+  assert.equal(kept.owner, OWNER_A);
+  const saved = kept.events || [];
+  assert.deepEqual(saved.map((e) => e.name), ['app_open', 'connect']);
+  assert.doesNotMatch(JSON.stringify(saved), /cid-access/);   // the token is never written to storage
+
+  // Next launch: HRVST is back.
+  const requests = [];
+  const up = async (url, init) => { requests.push({ url, body: JSON.parse(init.body) }); return { ok: true, status: 200, json: async () => ({ ok: true }) }; };
+  const second = browser(store, up);
+  const b = startUsage({ endpoint: 'https://hrvst.test', fetchToken: async () => ({ token: 'cid-access', owner: OWNER_A }), surface: 'android', collector: second.collector, target: second.target });
+  await tick();
+  for (const f of second.timers.splice(0)) f();
+  await tick(); await tick();
+  const sent = requests.filter((r) => r.url === 'https://hrvst.test/v1/usage/events').flatMap((r) => r.body.events);
+  const resent = sent.filter((e) => saved.some((s) => s.eid === e.eid));
+  assert.deepEqual(resent.map((e) => e.name), ['app_open', 'connect']);
+  assert.equal(b.active, true);
+  assert.equal(store['hrvst-usage:q:veil-vpn'], undefined);   // nothing left waiting once sent
+});
+
+test('hrvst: signing out drops what waits on the device', async () => {
+  const store = {};
+  let token = 'cid-access';
+  const { collector, target, hide } = browser(store, async () => { throw new Error('offline'); });
+  const usage = startUsage({ endpoint: 'https://hrvst.test', fetchToken: async () => ({ token, owner: OWNER_A }), surface: 'extension', collector, target });
+  await tick();
+  usage.track('setting', { key: 'tor', value: true });
+  usage.screen('settings');
+  hide();   // the interface closes while HRVST is unreachable: the queue is written down
+  await tick(); await tick();
+  assert.ok(store['hrvst-usage:q:veil-vpn'], 'queue kept on the device while signed in');
+
+  token = null;
+  await usage.refresh();   // signed out
+  assert.equal(store['hrvst-usage:q:veil-vpn'], undefined);
 });

@@ -34,6 +34,18 @@ object CidSignIn {
     /** The Cumulus ID access token from the last sign-in, for HRVST usage collection. Null when signed out. */
     fun accessToken(ctx: Context): String? = if (signedIn(ctx)) prefs(ctx).getString("cid_access", null) else null
 
+    /**
+     * HRVST's `owner` key: SHA-256 (hex) of the Cumulus ID username, never the username itself. The collector
+     * keeps unsent events on the device under it and sends them later only to that same person.
+     */
+    fun owner(ctx: Context): String? {
+        if (!signedIn(ctx)) return null
+        val name = runCatching { JSONObject(prefs(ctx).getString("cid_profile", "{}")!!).optString("username") }.getOrNull()
+        if (name.isNullOrEmpty()) return null
+        return java.security.MessageDigest.getInstance("SHA-256").digest(name.lowercase().toByteArray())
+            .joinToString("") { "%02x".format(it) }
+    }
+
     fun account(ctx: Context): JSONObject {
         val p = prefs(ctx)
         val out = JSONObject().put("signedIn", signedIn(ctx))

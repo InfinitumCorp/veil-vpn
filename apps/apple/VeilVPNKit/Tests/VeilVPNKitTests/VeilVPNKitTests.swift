@@ -489,4 +489,63 @@ final class HRVSTUsageTests: XCTestCase {
         let cleared = await usage.waiting
         XCTAssertEqual(cleared, 0)
     }
+
+    private final class MemoryStore: HRVSTQueueStore, @unchecked Sendable {
+        var data: Data?
+        func load() -> Data? { data }
+        func save(_ data: Data?) { self.data = data }
+    }
+
+    private static let ownerA = String(repeating: "a", count: 64)
+    private static let ownerB = String(repeating: "b", count: 64)
+
+    func testUnsentEventsWaitOnTheDeviceAndGoToTheSamePersonWithTheSameIds() async {
+        let store = MemoryStore()
+        let down = ScriptedTransport { _ in HTTPResponse(status: 503, body: Data()) }
+        let first = HRVSTUsage(app: "veil-vpn", endpoint: URL(string: "https://hrvst.example/v1/usage")!, transport: down, token: { "t" },
+                               store: store, owner: { Self.ownerA })
+        await first.trackVeil("connect", ["protocol": .text("wireguard")])
+        await first.flush()
+        let saved = store.data.flatMap { try? JSONDecoder().decode(HRVSTUsage.Saved.self, from: $0) }
+        XCTAssertEqual(saved?.owner, Self.ownerA)
+        XCTAssertEqual(saved?.events.map(\.name), ["connect"])
+        XCTAssertFalse(String(decoding: store.data ?? Data(), as: UTF8.self).contains("\"t\""))   // never the token
+
+        let requests = Box<[HTTPRequest]>([])
+        let up = ScriptedTransport { request in requests.value.append(request); return HTTPResponse(status: 200, body: Data("{}".utf8)) }
+        let second = HRVSTUsage(app: "veil-vpn", endpoint: URL(string: "https://hrvst.example/v1/usage")!, transport: up, token: { "t" },
+                                store: store, owner: { Self.ownerA })
+        await second.flush()
+        let sent = requests.value.first { $0.url.path.hasSuffix("/events") }.map(json)
+        let events = sent?["events"] as? [[String: Any]] ?? []
+        XCTAssertEqual(events.first?["eid"] as? String, saved?.events.first?.eid)
+        XCTAssertNil(store.data)   // nothing left waiting once sent
+    }
+
+    func testAnotherPersonNeverGetsWhatWaited() async {
+        let store = MemoryStore()
+        let down = ScriptedTransport { _ in HTTPResponse(status: 503, body: Data()) }
+        let first = HRVSTUsage(app: "veil-vpn", endpoint: URL(string: "https://hrvst.example/v1/usage")!, transport: down, token: { "t" },
+                               store: store, owner: { Self.ownerA })
+        await first.trackVeil("connect")
+        await first.flush()
+        XCTAssertNotNil(store.data)
+
+        let requests = Box<[HTTPRequest]>([])
+        let up = ScriptedTransport { request in requests.value.append(request); return HTTPResponse(status: 200, body: Data("{}".utf8)) }
+        let second = HRVSTUsage(app: "veil-vpn", endpoint: URL(string: "https://hrvst.example/v1/usage")!, transport: up, token: { "t2" },
+                                store: store, owner: { Self.ownerB })
+        await second.flush()
+        XCTAssertFalse(requests.value.contains { $0.url.path.hasSuffix("/events") })
+        XCTAssertNil(store.data)
+    }
+
+    func testNothingIsKeptOnTheDeviceWithoutAnOwner() async {
+        let store = MemoryStore()
+        let down = ScriptedTransport { _ in HTTPResponse(status: 503, body: Data()) }
+        let usage = HRVSTUsage(app: "veil-vpn", endpoint: URL(string: "https://hrvst.example/v1/usage")!, transport: down, token: { "t" }, store: store)
+        await usage.trackVeil("connect")
+        await usage.flush()
+        XCTAssertNil(store.data)
+    }
 }

@@ -271,7 +271,16 @@ export const handlers = {   // exported for tests; the popup reaches these by me
   // Only extension pages reach this (see the sender check below); signed out, there is none.
   hrvstToken: async () => {
     const cid = await get('local', 'cid'); const session = await get('local', 'session');
-    return { token: cid?.token && session ? cid.token : null };
+    if (!(cid?.token && session)) return { token: null };
+    // `owner` is a SHA-256 of the Cumulus ID username (never the username): the collector keeps unsent
+    // events on the device under it and sends them later only to that same person.
+    const name = cid.profile?.username;
+    let owner = null;
+    if (typeof name === 'string' && name) {
+      const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(name.toLowerCase()));
+      owner = [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    }
+    return { token: cid.token, owner };
   },
   signIn: (m) => signIn({ create: m.create === true }),
   signOut: () => signOut(),

@@ -67,7 +67,8 @@ class Bridge(
         }
         "account" -> CidSignIn.account(ctx).toString()
         // HRVST usage collection: the Cumulus ID access token for the interface's collector (hrvst.js).
-        "hrvstToken" -> JSONObject().put("token", CidSignIn.accessToken(ctx) ?: JSONObject.NULL).toString()
+        "hrvstToken" -> JSONObject().put("token", CidSignIn.accessToken(ctx) ?: JSONObject.NULL)
+            .put("owner", CidSignIn.owner(ctx) ?: JSONObject.NULL).toString()
         "signIn" -> { startSignIn(p.optBoolean("create", false)); JSONObject().put("opened", true).toString() }
         "signOut" -> {
             if (Vpn.state != "off") {
