@@ -4,6 +4,24 @@ Branch `feat/veil-vpn-12h-claude-build`. Newest first.
 
 ## 2 December 2026
 
+- **HRVST collector re-copied at HRVST `c59050e`** (adds `assign()` for `POST /v1/usage/assign`; VEIL does
+  not use it). Still started with `auto: false`.
+- **HRVST `screen.view`.** Tab changes (connect, servers, earn, revenue, settings) go to HRVST as the catalog
+  event `screen.view` through the collector's own `screen()` helper, with the tab before it as `from`; the
+  same tab twice and anything that is not a tab are dropped. Android / extensions in `veil-vpn/hrvst.js`
+  (`SCREENS`), iOS / macOS in `VeilUsage.swift` (`trackScreen`, hooked in RootView's existing `onChange` of
+  the tab). Disclosed in the privacy policy (section 04), the in-app note and the Play data-safety answers.
+  New tests: the real collector sends the three expected views; the Swift allowlist (surfaces, protocols,
+  setting keys, screens, event names) must equal `hrvst.js`. Swift package tests added, not compiled here.
+- **Copies stay current.** `test/copies.test.js` fails when the committed Android web interface or the site's
+  language files differ from `veil-vpn/` (the site catalog was missing three Connect strings; regenerated).
+- README's sign-in section said a **Sign in** link stays at the top; there is none since `90f2ca2`. Fixed.
+- Android lint: `SwitchIntDef` (NetworkGuard) and `StaticFieldLeak` (GoBackend holds the application
+  context) cleared. `assembleDebug testDebugUnitTest lintDebug`: BUILD SUCCESSFUL. `npm test`: 80 pass,
+  1 skipped. `deploy/api`: 24 pass.
+- `site/privacy.html` was edited by hand again for the same sentence as `privacy-body.html`: this session's
+  privacy hook will not run `scripts/product-site.mjs` (it holds a contact address). Regenerate to confirm.
+
 - **API tests no longer call production.** `deploy/api/test/worker.test.js` sent the VEIL Premium check to
   the real Cumulus billing hub with a test token (two 5 s timeouts per run) and probed the real bundled
   nodes with a test agent secret. Both now go to stubs; the sign-in test also checks that Premium is asked

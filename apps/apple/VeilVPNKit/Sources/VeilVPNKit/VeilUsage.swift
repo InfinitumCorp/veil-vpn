@@ -9,6 +9,8 @@ public enum VeilUsage {
     static let surfaces: Set<String> = ["android", "extension", "ios", "macos"]
     static let protocols: Set<String> = ["wireguard", "ikev2", "openvpn", "proxy"]
     static let settingKeys: Set<String> = ["block", "geo", "alerts", "kill", "tor", "auto", "earn", "proto", "vless", "shadowsocks", "ws"]
+    /// The app's tabs, sent as HRVST's catalog event `screen.view` (route `/<tab>`), like `SCREENS` in hrvst.js.
+    public static let screens: Set<String> = ["connect", "servers", "earn", "revenue", "settings"]
 
     public enum Prop: Sendable {
         case bool(Bool)
@@ -31,6 +33,11 @@ public enum VeilUsage {
         if case .number(let n) = $0, n.isFinite, n >= 0 { return .number(min(1440, n.rounded())) }
         return nil
     }
+    /// `/<tab>` for one of the app's tabs; nothing else.
+    private static let route: Check = {
+        if case .text(let s) = $0, s.hasPrefix("/"), screens.contains(String(s.dropFirst())) { return .text(s) }
+        return nil
+    }
     private static let settingValue: Check = {
         switch $0 {
         case .bool(let b): return .bool(b)
@@ -47,6 +54,7 @@ public enum VeilUsage {
         "setting": ["key": oneOf(settingKeys), "value": settingValue],
         "pass_unlocked": [:],
         "sign_in": [:],
+        "screen.view": ["route": route, "from": route],
     ]
 
     /// The cleaned properties for one event, or nil when VEIL VPN does not record that event.
@@ -73,5 +81,13 @@ public extension HRVSTUsage {
     func trackVeil(_ name: String, _ props: [String: VeilUsage.Prop] = [:]) async {
         guard let cleaned = VeilUsage.props(name, props) else { return }
         await track(name, cleaned.isEmpty ? nil : cleaned)
+    }
+
+    /// A tab was shown (`screen.view`), with the tab before it. The same tab twice, or an unknown one, is not sent.
+    func trackScreen(_ tab: String, from previous: String? = nil) async {
+        guard VeilUsage.screens.contains(tab), tab != previous else { return }
+        var props: [String: VeilUsage.Prop] = ["route": .text("/" + tab)]
+        if let previous, VeilUsage.screens.contains(previous) { props["from"] = .text("/" + previous) }
+        await trackVeil("screen.view", props)
     }
 }

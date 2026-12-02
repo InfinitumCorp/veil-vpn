@@ -416,6 +416,10 @@ final class HRVSTUsageTests: XCTestCase {
         XCTAssertEqual(VeilUsage.props("connect_failed", ["reason": .text("Has Spaces")]), [:])
         XCTAssertEqual(VeilUsage.props("setting", ["key": .text("kill"), "value": .text("free text")]), ["key": .text("kill")])
         XCTAssertEqual(VeilUsage.props("app_open", ["surface": .text("ios")]), ["surface": .text("ios")])
+        XCTAssertEqual(VeilUsage.props("screen.view", ["route": .text("/servers"), "from": .text("/connect")]),
+                       ["route": .text("/servers"), "from": .text("/connect")])
+        XCTAssertEqual(VeilUsage.props("screen.view", ["route": .text("/packets/pk_9f3a"), "from": .text("connect")]), [:])
+        XCTAssertEqual(VeilUsage.screens, ["connect", "servers", "earn", "revenue", "settings"])
     }
 
     func testEndpointNeedsHTTPS() {

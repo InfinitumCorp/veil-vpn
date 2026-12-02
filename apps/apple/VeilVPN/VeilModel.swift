@@ -110,12 +110,19 @@ final class VeilModel {
         Task { await usage.trackVeil(name, props) }
     }
 
+    /// HRVST `screen.view` for a tab change (called from RootView's onChange of `tab`).
+    func noteScreen(_ tab: AppTab, from previous: AppTab?) {
+        guard let usage else { return }
+        Task { await usage.trackScreen(tab.rawValue, from: previous?.rawValue) }
+    }
+
     func boot() async {
         guard !booted else { return }
         booted = true
         if uiTest { return }
         if let usage { await usage.enable() }
         record("app_open", ["surface": .text(platform)])
+        noteScreen(tab, from: nil)
         await reloadAccount()
         AdMobAds.shared.setPremium(premium)
         AdMobAds.shared.start()

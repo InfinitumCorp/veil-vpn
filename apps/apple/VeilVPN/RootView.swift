@@ -32,7 +32,8 @@ struct RootView: View {
         .foregroundStyle(VeilColor.ink)
         .safeAreaInset(edge: .bottom) { if compact { bottomBar } }
         .overlay(alignment: .bottom) { toast }
-        .onChange(of: model.tab) { _, tab in
+        .onChange(of: model.tab) { previous, tab in
+            model.noteScreen(tab, from: previous)
             if tab == .earn { Task { await model.loadPool() } }
             if tab == .revenue { Task { await model.loadRevenue() } }
         }

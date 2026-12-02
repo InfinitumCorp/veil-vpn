@@ -156,3 +156,22 @@ test('hrvst: tab changes go to HRVST as the catalog event screen.view, through t
   // The collector-off path exposes screen() too, so the interface can call it unconditionally.
   assert.doesNotThrow(() => startUsage({}).screen('connect'));
 });
+
+test('hrvst: the iOS / macOS allowlist (VeilUsage.swift) matches hrvst.js', () => {
+  const swift = readFileSync(new URL('../apps/apple/VeilVPNKit/Sources/VeilVPNKit/VeilUsage.swift', import.meta.url), 'utf8');
+  // The quoted words on the one line that declares `marker`.
+  const words = (text, marker, quote) => {
+    const line = text.split('\n').find((l) => l.includes(marker));
+    assert.ok(line, `${marker} not found`);
+    return [...line.matchAll(new RegExp(`${quote}([^${quote}]+)${quote}`, 'g'))].map((x) => x[1]).sort();
+  };
+  const set = (name) => words(swift, `static let ${name}: Set<String> = [`, '"');
+  const js = readFileSync(new URL('../veil-vpn/hrvst.js', import.meta.url), 'utf8');
+  const jsSet = (name) => words(js, `const ${name} = new Set([`, "'");
+  assert.deepEqual(set('surfaces'), jsSet('SURFACES'));
+  assert.deepEqual(set('protocols'), jsSet('PROTOCOLS'));
+  assert.deepEqual(set('settingKeys'), jsSet('SETTINGS'));
+  assert.deepEqual(set('screens'), [...SCREENS].sort());
+  const swiftEvents = [...swift.matchAll(/^\s+"([a-z_.]+)": \[/gm)].map((x) => x[1]).sort();
+  assert.deepEqual(swiftEvents, [...Object.keys(EVENTS), 'screen.view'].sort());
+});
