@@ -109,6 +109,8 @@ Branch `feat/veil-vpn-12h-claude-build`. Newest first.
 
 - Round check 2026-12-03 (session 5): `npm test` 82 (81 pass, 1 Linux-only skip); Android `assembleDebug testDebugUnitTest lintDebug` pass. `veil-vpn/hrvst-usage.js` matches HRVST's collector. No new gaps beyond the Open list.
 
+- Round check 2026-12-03 (session 6): `npm test` 82 (81 pass, 1 Linux-only skip); Android `assembleDebug testDebugUnitTest lintDebug` pass. `veil-vpn/hrvst-usage.js` matches HRVST's collector. No new gaps beyond the Open list.
+
 ## Open
 
 - HRVST host for production builds (`HRVST_URL`) and `HRVST_USAGE_ORIGINS` on the HRVST server.
