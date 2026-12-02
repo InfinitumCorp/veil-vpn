@@ -118,7 +118,7 @@ tasks.matching { it.name.matches(Regex("(assemble|bundle)Release")) }.configureE
 }
 
 dependencies {
-    implementation("com.wireguard.android:tunnel:1.0.20230706")
+    implementation("com.wireguard.android:tunnel:1.0.20260102")
     // Xray-core for VLESS Reality and the HTTPS-proxy tunnel: built by scripts/build-xray-aar.ps1 (gitignored).
     implementation(files("libs/veilxray.aar"))
     implementation("androidx.core:core-ktx:1.16.0")

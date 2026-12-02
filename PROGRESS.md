@@ -16,6 +16,12 @@ Branch `feat/veil-vpn-12h-claude-build`. Newest first.
   working tree, so another session's unsaved edits cannot break this suite. The Swift port sends an
   `eid` (20 URL-safe characters, inside the server's `{8,40}` rule) the same way. Note for HRVST: the
   collector's `eventId()` comment says 20 characters but it makes 15 (still valid on the server).
+- **Android: WireGuard tunnel 1.0.20230706 → 1.0.20260102.** Lint flagged `libwg-go.so` as not 16 KB
+  aligned, which Google Play requires for apps targeting Android 15+ (this app targets 36). After the bump,
+  `assembleDebug testDebugUnitTest lintDebug` pass (17 JVM tests), with no lint errors and no
+  `Aligned16KB`. Not yet tried on a phone: check a real WireGuard connect before the next release.
+  Other lint warnings are style or version nudges. `DataExtractionRules` is covered on Android 8–11 by
+  `allowBackup="false"`. Amplitude stays at 1.37.1 as the standing rule pins it.
 - `test/cid.test.js` sent its Premium check to the real billing hub too; it now goes to the stand-in.
 - **HRVST check (this round).** Every surface sends only through
   `POST /v1/usage/consents` and `/v1/usage/events` with a Cumulus ID token, as HRVST's README requires.
