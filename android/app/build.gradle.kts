@@ -91,6 +91,9 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
+
+    // JVM unit tests (app/src/test) cover the pure logic: connect decisions, Xray configs.
+    testOptions { unitTests.isReturnDefaultValues = true }
 }
 
 // A release build must talk to the control server over HTTPS and must be signed.
@@ -119,4 +122,8 @@ dependencies {
     implementation("com.google.android.ump:user-messaging-platform:3.2.0")
     // Amplitude: app opens and sessions only (see Analytics.kt).
     implementation("com.amplitude:analytics-android:1.37.1")
+
+    testImplementation("junit:junit:4.13.2")
+    // android.jar's org.json is a stub on the JVM; the real implementation runs the Xray config tests.
+    testImplementation("org.json:json:20250517")
 }

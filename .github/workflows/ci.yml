@@ -1,0 +1,88 @@
+# Tests and debug builds for every pull request and every push to main.
+# Linux jobs only, so they run free on GitHub-hosted runners (repo is public) or on the
+# self-hosted infinitum-ci runners when the CI_RUNNER variable is set.
+# No signing secrets are used here: the Android job builds the debug APK only.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  node:
+    name: Node tests and build
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.13"
+      - name: Tests (control, node, extension, shared)
+        run: npm test
+      - name: Build extension, Firefox, site and app interface
+        run: npm run build
+
+  worker:
+    name: Control API Worker tests
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    defaults:
+      run:
+        working-directory: deploy/api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.13"
+          cache: npm
+          cache-dependency-path: deploy/api/package-lock.json
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+
+  android:
+    name: Android debug build and unit tests
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.13"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: android/xray/go.mod
+          cache-dependency-path: android/xray/go.sum
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-36 build-tools;36.0.0 ndk;28.2.13676358"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+      - name: Copy the interface into the app
+        run: node scripts/build.mjs
+      - name: Build Xray AAR (android/app/libs/veilxray.aar)
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/28.2.13676358
+        run: bash scripts/build-xray-aar.sh
+      - name: Debug APK and unit tests
+        working-directory: android
+        run: gradle --no-daemon assembleDebug testDebugUnitTest
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-debug
+          path: |
+            android/app/build/outputs/apk/debug/*.apk
+            android/app/build/reports/tests/
+          retention-days: 7
+          if-no-files-found: ignore

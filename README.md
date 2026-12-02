@@ -18,7 +18,7 @@ Ad revenue is pooled with the community and paid out in $VEIL.
 | `apps/apple/` | macOS 14 and iOS 17 app (SwiftUI) plus a Network Extension packet tunnel. Shared logic is the `VeilVPNKit` package | Package tests on Linux. Device tunnels need a signed Apple build. See `apps/apple/TESTING.md` |
 | `veil-vpn/` | The shared interface. In a normal web page it runs as a simulated demo; inside the extension it runs live | Working |
 | `shared/` | Reward and revenue-share rules (`economics.js`) and token signing (`token.js`) | Single source of truth |
-| `test/` | End-to-end tests (control + node, real sockets), Cumulus ID sign-in, VLESS / Shadowsocks link tests and a local Xray smoke test | 44 tests (2 need Linux and Xray); plus 16 Worker tests in `deploy/api` |
+| `test/` | End-to-end tests (control + node, real sockets), Cumulus ID sign-in, VLESS / Shadowsocks link tests and a local Xray smoke test | 71 tests (the Xray smoke test needs Linux or `XRAY_BIN`); plus 24 Worker tests in `deploy/api` and JVM unit tests in `android/app/src/test` |
 
 Requires Node.js 22.13 or newer. No third-party packages.
 
@@ -26,7 +26,7 @@ Requires Node.js 22.13 or newer. No third-party packages.
 
 ```bash
 cp .env.example .env        # then replace the three secrets
-npm test                    # 38 tests, including a local Xray smoke test
+npm test                    # 71 tests, including a local Xray smoke test (Linux, or set XRAY_BIN)
 npm run node                # terminal 1: VPN node on :9100, agent on :9101
 npm run control             # terminal 2: control server on :8787
 CONTROL_URL=http://127.0.0.1:8787 npm run build   # dist/extension and dist/firefox against this local control server
@@ -160,7 +160,9 @@ Build (needs internet once to fetch Gradle and the libraries):
 node scripts/build.mjs                              # copies the interface into the app
 cd android
 gradle wrapper --gradle-version 8.14.3              # once, with any installed Gradle
+bash ../scripts/build-xray-aar.sh                   # once: app/libs/veilxray.aar (Windows: ../scripts/build-xray-aar.ps1)
 ./gradlew assembleDebug                             # app/build/outputs/apk/debug/app-debug.apk
+./gradlew testDebugUnitTest                         # JVM unit tests (connect decisions, Xray configs)
 ./gradlew bundleRelease -PveilControlUrl=https://api.your-domain   # app-release.aab for Google Play
 ```
 
