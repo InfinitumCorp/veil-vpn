@@ -90,6 +90,14 @@ Branch `feat/veil-vpn-12h-claude-build`. Newest first.
   `test/extension-cid.test.js` (owner is a hash, not the name); Swift `HRVSTUsageTests` added, not compiled here.
   Android `assembleDebug testDebugUnitTest` pass; `npm test`: 82 tests, 81 pass, 1 skipped (Linux only).
 
+- **Clean-checkout Android build.** `veilxray.aar` (gitignored, gomobile from `android/xray`) is now made by a
+  Gradle task `buildXrayAar` hooked into `preBuild`: it runs `scripts/build-xray-aar.sh` (`.ps1` on Windows)
+  when the AAR is missing or the Go sources changed (`-PveilSkipXrayAar=true` to skip). CI already built it
+  with the same script. README "Build" updated. Verified: `assembleDebug testDebugUnitTest lintDebug` pass
+  through the task. Device 14840705AJ005129: `adb install -r` refused (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`, the
+  phone's existing `com.infinitum.veilvpn.debug` was signed with a different debug key); not uninstalled
+  (would wipe its data). Existing install still running, no FATAL EXCEPTION in logcat.
+
 ## Open
 
 - HRVST host for production builds (`HRVST_URL`) and `HRVST_USAGE_ORIGINS` on the HRVST server.

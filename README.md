@@ -154,14 +154,17 @@ app and connected through a native bridge (`window.VeilAndroid`).
   so traffic is held rather than leaked.
 - The app's own control-server calls are excluded from the tunnel so it can always reconnect.
 
-Build (needs internet once to fetch Gradle and the libraries):
+Build (needs internet once to fetch Gradle and the libraries). `veilxray.aar` (Xray-core, built with gomobile
+from `android/xray`) is not committed: Gradle's `buildXrayAar` task, wired into `preBuild`, runs
+`scripts/build-xray-aar.sh` (`.ps1` on Windows) whenever the AAR is missing or the Go sources changed. It
+needs Go, the Android SDK with NDK 28.2.13676358 (`ANDROID_HOME`), and installs gomobile at the version in
+`android/xray/go.mod`. `-PveilSkipXrayAar=true` skips it. CI does the same.
 
 ```bash
 node scripts/build.mjs                              # copies the interface into the app
 cd android
 gradle wrapper --gradle-version 8.14.3              # once, with any installed Gradle
-bash ../scripts/build-xray-aar.sh                   # once: app/libs/veilxray.aar (Windows: ../scripts/build-xray-aar.ps1)
-./gradlew assembleDebug                             # app/build/outputs/apk/debug/app-debug.apk
+./gradlew assembleDebug                             # app/build/outputs/apk/debug/app-debug.apk (first run builds app/libs/veilxray.aar)
 ./gradlew testDebugUnitTest                         # JVM unit tests (connect decisions, Xray configs)
 ./gradlew bundleRelease -PveilControlUrl=https://api.your-domain   # app-release.aab for Google Play
 ```

@@ -117,9 +117,29 @@ tasks.matching { it.name.matches(Regex("(assemble|bundle)Release")) }.configureE
     }
 }
 
+// veilxray.aar (Xray-core through gomobile) is a gitignored build output made from android/xray. A clean
+// checkout gets it here: the task runs scripts/build-xray-aar.(sh|ps1) when the AAR is missing or older
+// than the Go sources. Needs Go, the Android NDK and network access once (see README, "Build").
+// -PveilSkipXrayAar=true skips it (for a build that supplies its own AAR).
+val xrayAar = layout.projectDirectory.file("libs/veilxray.aar").asFile
+val xraySrc = rootProject.layout.projectDirectory.dir("xray").asFile
+val buildXrayAar by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Builds app/libs/veilxray.aar from android/xray with gomobile"
+    val windows = org.gradle.internal.os.OperatingSystem.current().isWindows
+    val script = rootProject.layout.projectDirectory.file("../scripts/build-xray-aar." + (if (windows) "ps1" else "sh")).asFile
+    inputs.files(fileTree(xraySrc) { include("**/*.go", "go.mod", "go.sum") })
+    inputs.file(script)
+    outputs.file(xrayAar)
+    onlyIf { findProperty("veilSkipXrayAar") != "true" }
+    if (windows) commandLine("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script.absolutePath)
+    else commandLine("bash", script.absolutePath)
+}
+tasks.named("preBuild") { dependsOn(buildXrayAar) }
+
 dependencies {
     implementation("com.wireguard.android:tunnel:1.0.20260102")
-    // Xray-core for VLESS Reality and the HTTPS-proxy tunnel: built by scripts/build-xray-aar.ps1 (gitignored).
+    // Xray-core for VLESS Reality and the HTTPS-proxy tunnel: built by the buildXrayAar task (scripts/build-xray-aar.*, gitignored).
     implementation(files("libs/veilxray.aar"))
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("androidx.activity:activity-ktx:1.10.1")
