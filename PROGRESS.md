@@ -101,6 +101,8 @@ Branch `feat/veil-vpn-12h-claude-build`. Newest first.
 - Round check 2026-12-03: `npm test` 82 (81 pass, 1 Linux-only skip), `deploy/api` worker tests 24/24, and
   `node scripts/product-site.mjs` regenerates `site/` with no diff, so the hand-edited privacy page matches its source.
 
+- Round check 2026-12-03 (later): `npm test` 82 (81 pass, 1 Linux-only skip); Android `assembleDebug testDebugUnitTest lintDebug` BUILD SUCCESSFUL. No open TODOs in code; remaining items are the Open list below (all need William).
+
 ## Open
 
 - HRVST host for production builds (`HRVST_URL`) and `HRVST_USAGE_ORIGINS` on the HRVST server.
