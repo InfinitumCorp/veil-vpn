@@ -23,6 +23,9 @@ class Bridge(
     private val askVpnPermission: suspend (Intent?) -> Boolean,
     private val openVpnSettings: () -> Unit,
     private val startSignIn: (create: Boolean) -> Unit,
+    // AdMob hooks: the server's word on VEIL Premium, and the person turning VEIL off (a natural break).
+    private val onPremium: (Boolean) -> Unit = {},
+    private val onDisconnected: () -> Unit = {},
 ) {
     private val api = ControlApi(ctx)
     private val prefs = ctx.getSharedPreferences("veil", Context.MODE_PRIVATE)
@@ -59,6 +62,7 @@ class Bridge(
         "disconnect" -> {
             VeilService.disconnect(ctx)
             withTimeoutOrNull(5_000) { while (Vpn.state != "off") delay(100) }
+            if (Vpn.state == "off") onDisconnected()
             Vpn.snapshot().toString()
         }
         "account" -> CidSignIn.account(ctx).toString()
@@ -69,13 +73,15 @@ class Bridge(
                 withTimeoutOrNull(5_000) { while (Vpn.state != "off") delay(100) }
             }
             CidSignIn.signOut(ctx)
+            onPremium(false)
             JSONObject().put("signedIn", false).toString()
         }
-        "me" -> api.call("GET", "/v1/me").toString()
+        "me" -> api.call("GET", "/v1/me").also { r -> AdPolicy.premiumFrom(r)?.let(onPremium) }.toString()
         "pool" -> api.call("GET", "/v1/pool").toString()
         "revenue" -> api.call("GET", "/v1/revenue").toString()
         "blocked" -> api.call("GET", "/v1/blocked").toString()
-        "ad" -> api.call("GET", "/v1/ads?region=" + URLEncoder.encode(p.optString("region", "global"), "UTF-8")).toString()
+        "ad" -> api.call("GET", "/v1/ads?region=" + URLEncoder.encode(p.optString("region", "global"), "UTF-8"))
+            .also { r -> AdPolicy.premiumFrom(r)?.let(onPremium) }.toString()
         "adEvent" -> api.call("POST", "/v1/ads/event", JSONObject().put("ad", p.getString("ad")).put("kind", p.getString("kind"))).toString()
         // The free-access gate: one curated ad on start-up unlocks 24 hours of VEIL VPN.
         "passStatus" -> api.passExp().let { exp ->

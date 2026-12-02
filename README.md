@@ -198,7 +198,15 @@ The existing upload certificate is `CN=VEIL VPN, O=Infinitum Corporation, C=US`,
 different digest, the file was signed with the wrong key. The live app is versionCode 9
 (`0.1.8`); the next upload needs a higher versionCode. `-PveilAllowTestAds=true` matches the
 AdMob sample IDs already in that live APK. Pass `-PveilAdmobAppId` and `-PveilAdmobBannerId`
-instead when Infinitum's own IDs should ship.
+(and optionally `-PveilAdmobInterstitialId`) instead when VEIL VPN's own IDs should ship.
+
+AdMob in the app: a 320x50 banner in the bottom ticker strip, and an interstitial shown only after
+the person turns VEIL off (not in the first two minutes after opening, at most once every 30
+minutes). VEIL Premium members get neither. Until VEIL VPN's own units exist, every build uses
+Google's official **TEST** IDs (app `ca-app-pub-3940256099942544~3347511713`, banner `.../9214589741`,
+interstitial `.../1033173712`); a release build refuses the TEST app and banner IDs, and without
+`-PveilAdmobInterstitialId` it shows no interstitial. Failed loads are retried after 1, 2, 4, 8 and
+then every 15 minutes, because ad servers are unreachable on some networks.
 Release lint needs extra downloads; on a network where those fail, add
 `-x lintVitalAnalyzeRelease -x lintVitalReportRelease -x lintVitalRelease`.
 
@@ -430,7 +438,7 @@ data in the shared Supabase project "Infinitum Corp" (schema `veil_vpn`, migrati
 - **Safari extension.**
 - **Placeholders to replace:** the demo ads in `control/ads.json`.
 - **Direct downloads:** `powershell -ExecutionPolicy Bypass -File scripts\release-android.ps1 -VersionCode <n>
-  -VersionName <x.y.z> -AdmobAppId <id> -AdmobBannerId <id> -Publish` builds the signed APK and AAB with the key in
+  -VersionName <x.y.z> -AdmobAppId <id> -AdmobBannerId <id> [-AdmobInterstitialId <id>] -Publish` builds the signed APK and AAB with the key in
   `android/keystore/veil-upload.jks` (it asks for the password), refuses a debug-signed or wrong-version APK, then
   puts `veil-vpn.apk`, the Chrome/Edge zip and the Firefox zip with `SHA256SUMS.txt` in `dist/site/download/` and
   deploys the site. `-AllowTestAds` (without `-Publish`) is a dry run with Google's sample ads. `npm run build`

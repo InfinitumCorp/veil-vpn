@@ -111,11 +111,13 @@ class MainActivity : ComponentActivity() {
             askVpnPermission = ::askVpnPermission,
             openVpnSettings = { runOnUiThread { startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) } },
             startSignIn = { create -> runOnUiThread { CidSignIn.start(this, create) } },
+            onPremium = { ads?.setPremium(it) },
+            onDisconnected = { ads?.onNaturalBreak() },
         ), "VeilAndroid")
 
         // Android 15+ draws edge to edge: keep the interface clear of the status and navigation bars.
         // AdMob runs in a skinny black ticker strip along the bottom: a small "AD" tag, then the
-        // 320x50 banner. The strip stays collapsed until an ad loads.
+        // 320x50 banner. The strip stays collapsed until an ad loads (and for VEIL Premium members).
         val dp = resources.displayMetrics.density
         val adSlot = FrameLayout(this)
         val adStrip = LinearLayout(this).apply {

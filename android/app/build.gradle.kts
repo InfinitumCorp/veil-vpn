@@ -11,13 +11,18 @@ val controlUrl = (findProperty("veilControlUrl") as String?) ?: "http://10.0.2.2
 val cidIssuer = ((findProperty("veilCidIssuer") as String?) ?: "https://id.cumuluscloud.app").trimEnd('/')
 val cidReturnBase = (findProperty("veilCidReturn") as String?) ?: "https://infinitumveilvpn.app/app-signin/"
 
-// AdMob. Both IDs are public (they ship inside the app). Until Infinitum's own IDs are passed with
-// -PveilAdmobAppId=ca-app-pub-...~... -PveilAdmobBannerId=ca-app-pub-.../..., Google's sample IDs
-// are used, which serve test ads only. A release build refuses the sample IDs.
-val admobTestAppId = "ca-app-pub-3940256099942544~3347511713"
-val admobTestBannerId = "ca-app-pub-3940256099942544/9214589741"
+// AdMob. The IDs are public (they ship inside the app). Until VEIL VPN's own IDs are passed with
+// -PveilAdmobAppId=ca-app-pub-...~... -PveilAdmobBannerId=ca-app-pub-.../...
+// -PveilAdmobInterstitialId=ca-app-pub-.../..., Google's official TEST IDs below are used, which serve
+// test ads only. They are TEST IDs: replace them with VEIL VPN's production units, never another
+// product's. A release build refuses the TEST app and banner IDs; without its own interstitial unit
+// a release build simply shows no interstitial.
+val admobTestAppId = "ca-app-pub-3940256099942544~3347511713"          // TEST
+val admobTestBannerId = "ca-app-pub-3940256099942544/9214589741"       // TEST (banner)
+val admobTestInterstitialId = "ca-app-pub-3940256099942544/1033173712" // TEST (interstitial)
 val admobAppId = (findProperty("veilAdmobAppId") as String?) ?: admobTestAppId
 val admobBannerId = (findProperty("veilAdmobBannerId") as String?) ?: admobTestBannerId
+val admobInterstitialId = (findProperty("veilAdmobInterstitialId") as String?)?.trim()
 
 // Release signing. Secrets never live in this file: they come from android/keystore.properties
 // (kept out of version control) or, on a build server, from environment variables.
@@ -52,6 +57,7 @@ android {
         buildConfigField("boolean", "GEO_ROUTING", if ((findProperty("veilGeoRouting") as String?) == "true") "true" else "false")
         buildConfigField("String", "CID_ISSUER", "\"$cidIssuer\"")
         buildConfigField("String", "ADMOB_BANNER_ID", "\"$admobBannerId\"")
+        buildConfigField("String", "ADMOB_INTERSTITIAL_ID", "\"${admobInterstitialId ?: admobTestInterstitialId}\"")
         manifestPlaceholders["admobAppId"] = admobAppId
     }
 
@@ -79,6 +85,10 @@ android {
             manifestPlaceholders["cidScheme"] = "veilvpn"
             buildConfigField("String", "CID_SCHEME", "\"veilvpn\"")
             buildConfigField("String", "CID_RETURN", "\"${cidReturnBase}?to=veilvpn\"")
+            // No TEST interstitial in a store build: VEIL VPN's own unit, or none (-PveilAllowTestAds keeps the TEST one).
+            val releaseInterstitial = admobInterstitialId
+                ?: if (findProperty("veilAllowTestAds") == "true") admobTestInterstitialId else ""
+            buildConfigField("String", "ADMOB_INTERSTITIAL_ID", "\"$releaseInterstitial\"")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -103,6 +113,7 @@ tasks.matching { it.name.matches(Regex("(assemble|bundle)Release")) }.configureE
         check(canSign || allowUnsigned) { "Release builds need a signing key: see android/keystore.properties.example. Pass -PveilUnsignedRelease=true to build unsigned outputs and sign them with the existing veil-upload key." }
         // -PveilAllowTestAds=true: a release build for a test phone only, never for the store.
         check(findProperty("veilAllowTestAds") == "true" || (admobAppId != admobTestAppId && admobBannerId != admobTestBannerId)) { "Release builds need Infinitum's AdMob IDs: -PveilAdmobAppId=... -PveilAdmobBannerId=..." }
+        check(findProperty("veilAllowTestAds") == "true" || admobInterstitialId != admobTestInterstitialId) { "Release builds cannot use the TEST interstitial ID" }
     }
 }
 
