@@ -12,6 +12,8 @@ const dir = mkdtempSync(path.join(tmpdir(), 'veil-cid-'));
 const ISSUER_PORT = 18898;
 Object.assign(process.env, {
   NODE_ENV: 'development', CID_REQUIRED: '1', CID_ISSUER: `http://127.0.0.1:${ISSUER_PORT}/`,
+  // The Premium check goes to the stand-in too (it answers 401: no Premium), never to the real billing hub.
+  BILLING_ME_URL: `http://127.0.0.1:${ISSUER_PORT}/api/billing/me`,
   TOKEN_SECRET: 'test-token-secret-0123456789abcdef', AGENT_SECRET: 'test-agent-secret-0123456789abcdef',
   ADMIN_KEY: 'test-admin-key-0123456789abcdef', DB_PATH: path.join(dir, 'veil.db'), NODES_FILE: path.join(dir, 'nodes.json'),
 });
@@ -62,6 +64,7 @@ test('every device signed in with one Cumulus ID shares one account', async () =
   const laptop = await j('/v1/session', { method: 'POST', body: { cid_token: 'alice-token-0123456789abcdef' } });
   assert.equal(laptop.status, 200, JSON.stringify(laptop.body)); assert.equal(laptop.body.signedIn, true);
   assert.ok(asked.includes('GET /api/id/userinfo'));
+  assert.ok(asked.includes('GET /api/billing/me'));   // the Premium check stayed on the stand-in
   const wallet = '7Np41oeYqPefeNQEHSv1UDhYrehxin3NStELsSKCT4K2';
   assert.equal((await j('/v1/wallet', { method: 'POST', token: laptop.body.token, body: { address: wallet } })).body.wallet, wallet);
 

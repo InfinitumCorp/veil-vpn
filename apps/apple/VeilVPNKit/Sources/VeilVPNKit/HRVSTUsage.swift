@@ -5,7 +5,7 @@ import Foundation
 /// HRVST's official collector (`src/collector/hrvst-usage.js`) is JavaScript, and this app is native,
 /// so this is a line-for-line port of that collector onto the same HRVST HTTP API (HRVST README,
 /// "Usage collection"): `POST {endpoint}/consents { app }` creates the collection record and
-/// `POST {endpoint}/events { app, events: [{ name, at, props }] }` sends up to 100 events.
+/// `POST {endpoint}/events { app, events: [{ name, at, eid, props }] }` sends up to 100 events.
 /// Same rules as the collector: event names `^[a-z][a-z0-9_.:-]{0,63}$`, at most 8 props, identity and
 /// location keys dropped, strings over 80 characters dropped, at most 100 events waiting, flush at 20
 /// or after 15 s, retry after 30 s, a batch the server calls malformed (400 / 413) is dropped.
@@ -40,6 +40,9 @@ public actor HRVSTUsage {
         public var name: String
         public var at: String
         public var props: [String: Value]?
+        /// Random id for the server's duplicate check (a batch re-sent after a lost reply is not counted
+        /// twice). Not tied to the person or the device. Empty: not sent.
+        public var eid: String = ""
     }
 
     private let app: String
@@ -88,6 +91,13 @@ public actor HRVSTUsage {
         return out.isEmpty ? nil : out
     }
 
+    private static let idAlphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+
+    /// 20 random URL-safe characters, inside the HRVST server's event id rule (`^[A-Za-z0-9_-]{8,40}$`).
+    static func eventID() -> String {
+        String((0..<20).map { _ in idAlphabet[Int.random(in: 0..<idAlphabet.count)] })
+    }
+
     static func stamp(_ date: Date) -> String {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -97,7 +107,7 @@ public actor HRVSTUsage {
     /// Record one action. Queues until a Cumulus ID token is present.
     public func track(_ name: String, _ props: [String: Value]? = nil) async {
         guard Self.isEventName(name) else { return }
-        queue.append(Event(name: name, at: Self.stamp(now()), props: Self.clean(props)))
+        queue.append(Event(name: name, at: Self.stamp(now()), props: Self.clean(props), eid: Self.eventID()))
         if queue.count > Self.maxQueue { queue.removeFirst(queue.count - Self.maxQueue) }
         guard token() != nil else { return }
         _ = await enable()
@@ -132,6 +142,7 @@ public actor HRVSTUsage {
         queue.removeFirst(batch.count)
         let events: [[String: Any]] = batch.map { e in
             var o: [String: Any] = ["name": e.name, "at": e.at]
+            if !e.eid.isEmpty { o["eid"] = e.eid }
             if let p = e.props { o["props"] = p.mapValues(\.json) }
             return o
         }

@@ -452,6 +452,9 @@ final class HRVSTUsageTests: XCTestCase {
         XCTAssertEqual(events.count, 1)
         XCTAssertEqual(events.first?["name"] as? String, "connect")
         XCTAssertEqual((events.first?["props"] as? [String: Any])?["protocol"] as? String, "ikev2")
+        let eid = events.first?["eid"] as? String ?? ""
+        XCTAssertNotNil(eid.range(of: "^[A-Za-z0-9_-]{8,40}$", options: .regularExpression), eid)
+        XCTAssertNotEqual(HRVSTUsage.eventID(), HRVSTUsage.eventID())
         let waiting = await usage.waiting
         XCTAssertEqual(waiting, 0)
     }

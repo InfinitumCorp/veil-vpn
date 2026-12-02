@@ -4,16 +4,42 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { APP, EVENTS, usageProps, startUsage } from '../veil-vpn/hrvst.js';
 
 const COLLECTOR = new URL('../veil-vpn/hrvst-usage.js', import.meta.url);
-const OFFICIAL = new URL('../../_wt-hrvst-claude-8h/src/collector/hrvst-usage.js', import.meta.url);
+const ANDROID_COLLECTOR = new URL('../android/app/src/main/assets/www/hrvst-usage.js', import.meta.url);
+const HRVST_REPO = fileURLToPath(new URL('../../_wt-hrvst-claude-8h/', import.meta.url));
 const tick = () => new Promise((r) => setTimeout(r, 0));
+const norm = (text) => text.replace(/\r\n/g, '\n');
 
-test('hrvst: the copied collector is the official HRVST file, unchanged', { skip: !existsSync(OFFICIAL) && 'HRVST worktree not on this machine' }, () => {
-  const norm = (u) => readFileSync(u, 'utf8').replace(/\r\n/g, '\n');
-  assert.equal(norm(COLLECTOR), norm(OFFICIAL));
+// The official collector as HRVST last committed it. Uncommitted edits in that worktree are work in
+// progress, not a release, and must not decide whether VEIL's copy is right.
+function officialCollector() {
+  if (!existsSync(HRVST_REPO)) return null;
+  try {
+    return execFileSync('git', ['-C', HRVST_REPO, 'show', 'HEAD:src/collector/hrvst-usage.js'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch { return null; }
+}
+const OFFICIAL = officialCollector();
+
+test('hrvst: the copied collector is the official HRVST file, unchanged', { skip: OFFICIAL === null && 'HRVST repo not on this machine' }, () => {
+  assert.equal(norm(readFileSync(COLLECTOR, 'utf8')), norm(OFFICIAL));
+  assert.equal(norm(readFileSync(ANDROID_COLLECTOR, 'utf8')), norm(OFFICIAL));
+});
+
+test('hrvst: the collector is started with automatic capture off, so only allowlisted events are sent', () => {
+  // HRVST's collector may capture errors, web vitals and campaign data by itself (options.auto). Those
+  // events would skip VEIL's allowlist, so VEIL always asks for none.
+  const seen = [];
+  const collector = { init: (o) => { seen.push(o); return { track() {} }; } };
+  startUsage({ endpoint: 'https://h.test', fetchToken: async () => ({ token: null }), surface: 'android', collector, target: {} });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].auto, false);
+  assert.equal(seen[0].app, 'veil-vpn');
+  assert.equal(seen[0].endpoint, 'https://h.test/v1/usage');
 });
 
 test('hrvst: only allowlisted events and properties leave the interface', () => {
@@ -75,6 +101,9 @@ test('hrvst: events wait for a Cumulus ID token, then go to HRVST with it', asyn
 
   token = 'cid-access';
   await usage.refresh();   // signed in while the interface was open
+  // A page error and an unhandled rejection: with automatic capture off, the collector records neither.
+  target.dispatchEvent({ type: 'error', message: 'boom at https://203.0.113.9/x', filename: 'app.js', lineno: 3 });
+  target.dispatchEvent({ type: 'unhandledrejection', reason: new Error('nope') });
   await tick(); await tick();
   const consent = requests.find((r) => r.url === 'https://hrvst.test/v1/usage/consents');
   assert.ok(consent, 'creates the collection record');
@@ -88,5 +117,8 @@ test('hrvst: events wait for a Cumulus ID token, then go to HRVST with it', asyn
   assert.deepEqual(sent[1].props, { protocol: 'wireguard', tor: false, block: true });
   assert.equal(sent[2].props, undefined);
   for (const r of requests) assert.equal(r.auth, 'Bearer cid-access');
+  // Each event carries the collector's random id for the server's duplicate check, and nothing else new.
+  for (const e of sent) assert.match(e.eid, /^[A-Za-z0-9_-]{8,40}$/);   // the HRVST server's EVENT_ID rule
+  for (const e of sent) assert.deepEqual(Object.keys(e).filter((k) => !['name', 'at', 'eid', 'props'].includes(k)), []);
   assert.doesNotMatch(JSON.stringify(sent), /example\.com|203\.0|host/);
 });

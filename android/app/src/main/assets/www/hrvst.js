@@ -60,7 +60,9 @@ export function startUsage({ endpoint, fetchToken, surface, collector = globalTh
   if (!endpoint || !collector?.init || typeof fetchToken !== 'function') return off;
   let token = null;
   let first = true;
-  const usage = collector.init({ app: APP, endpoint: `${String(endpoint).replace(/\/+$/, '')}/v1/usage`, token: () => token });
+  // auto: false — no automatic error, web-vitals or campaign capture. Everything VEIL sends goes through
+  // track() below and its allowlist; the HRVST collector would otherwise add events of its own.
+  const usage = collector.init({ app: APP, endpoint: `${String(endpoint).replace(/\/+$/, '')}/v1/usage`, token: () => token, auto: false });
 
   async function refresh() {
     let next = null;

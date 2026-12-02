@@ -8,15 +8,23 @@ Branch `feat/veil-vpn-12h-claude-build`. Newest first.
   the real Cumulus billing hub with a test token (two 5 s timeouts per run) and probed the real bundled
   nodes with a test agent secret. Both now go to stubs; the sign-in test also checks that Premium is asked
   with each person's own CID token. Suite: 24 pass, about 8 s instead of 22 s.
-- **HRVST check (this round).** The vendored collector in `veil-vpn/` and the Android assets is still
-  byte-identical to HRVST's `src/collector/hrvst-usage.js`. Every surface sends only through
+- **HRVST collector updated to HRVST `aad23b7`** (event ids for the server's duplicate check, typed
+  helpers, automatic error / web-vitals / campaign capture). VEIL starts it with `auto: false`, so the
+  only events that leave VEIL are still the allowlisted ones in `veil-vpn/hrvst.js` (the privacy policy's
+  promise); a test fires a page error and a rejection and checks nothing extra is sent, and fails if
+  `auto` is turned on. The "unchanged copy" test now compares with HRVST's committed `HEAD`, not its
+  working tree, so another session's unsaved edits cannot break this suite. The Swift port sends an
+  `eid` (20 URL-safe characters, inside the server's `{8,40}` rule) the same way. Note for HRVST: the
+  collector's `eventId()` comment says 20 characters but it makes 15 (still valid on the server).
+- `test/cid.test.js` sent its Premium check to the real billing hub too; it now goes to the stand-in.
+- **HRVST check (this round).** Every surface sends only through
   `POST /v1/usage/consents` and `/v1/usage/events` with a Cumulus ID token, as HRVST's README requires.
   There is no CSP on the app, extension or site to widen, and the extension already has `<all_urls>`.
   **Collection is dormant in practice:** VEIL VPN has had no sign-in since William's 2026-11-13 direction
   ("No sign-in at all", commit `90f2ca2`), so no surface holds a Cumulus ID token and HRVST accepts none
   without one. Bringing sign-in back is William's decision and a UI change, so it was not done here.
   The same applies to Cumulus ID on iOS / macOS.
-- Android `assembleDebug testDebugUnitTest`: BUILD SUCCESSFUL. `npm test`: 74 pass, 1 skipped (Linux only).
+- Android `assembleDebug testDebugUnitTest`: BUILD SUCCESSFUL. `npm test`: 75 pass, 1 skipped (Linux only).
 
 - **iOS / macOS HRVST usage collection** (`apps/apple`): `VeilVPNKit/HRVSTUsage.swift` is a port of HRVST's
   official collector onto the same HRVST HTTP API (`POST /v1/usage/consents`, `POST /v1/usage/events`) with
