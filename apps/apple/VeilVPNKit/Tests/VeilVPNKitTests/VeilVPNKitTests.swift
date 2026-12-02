@@ -320,3 +320,60 @@ private final class ScriptedTransport: HTTPTransport, @unchecked Sendable {
     init(_ handler: @escaping (HTTPRequest) -> HTTPResponse) { self.handler = handler }
     func send(_ request: HTTPRequest) async throws -> HTTPResponse { handler(request) }
 }
+
+final class AdMobPolicyTests: XCTestCase {
+    let unit = AdMobTestIDs.interstitial
+    let start = Date(timeIntervalSince1970: 1_000_000)
+
+    func testPremiumMembersGetNoAdMobAds() {
+        XCTAssertTrue(AdMobPolicy.bannerAllowed(premium: false, unitID: AdMobTestIDs.banner))
+        XCTAssertFalse(AdMobPolicy.bannerAllowed(premium: true, unitID: AdMobTestIDs.banner))
+        XCTAssertFalse(AdMobPolicy.interstitialDue(premium: true, unitID: unit, now: start.addingTimeInterval(3600), appStart: start, lastShown: nil))
+    }
+
+    func testBlankUnitTurnsTheFormatOff() {
+        XCTAssertFalse(AdMobPolicy.bannerAllowed(premium: false, unitID: " "))
+        XCTAssertFalse(AdMobPolicy.interstitialDue(premium: false, unitID: "", now: start.addingTimeInterval(3600), appStart: start, lastShown: nil))
+    }
+
+    func testInterstitialWaitsForTheGraceAndTheGap() {
+        let later = start.addingTimeInterval(AdMobPolicy.interstitialGrace)
+        XCTAssertFalse(AdMobPolicy.interstitialDue(premium: false, unitID: unit, now: later.addingTimeInterval(-1), appStart: start, lastShown: nil))
+        XCTAssertTrue(AdMobPolicy.interstitialDue(premium: false, unitID: unit, now: later, appStart: start, lastShown: nil))
+        let shown = later.addingTimeInterval(5)
+        XCTAssertFalse(AdMobPolicy.interstitialDue(premium: false, unitID: unit, now: shown.addingTimeInterval(AdMobPolicy.interstitialGap - 1), appStart: start, lastShown: shown))
+        XCTAssertTrue(AdMobPolicy.interstitialDue(premium: false, unitID: unit, now: shown.addingTimeInterval(AdMobPolicy.interstitialGap), appStart: start, lastShown: shown))
+    }
+
+    func testRetriesBackOffToFifteenMinutes() {
+        XCTAssertEqual(AdMobPolicy.retryDelay(failures: 0), 60)
+        XCTAssertEqual(AdMobPolicy.retryDelay(failures: 1), 60)
+        XCTAssertEqual(AdMobPolicy.retryDelay(failures: 2), 120)
+        XCTAssertEqual(AdMobPolicy.retryDelay(failures: 4), 480)
+        XCTAssertEqual(AdMobPolicy.retryDelay(failures: 5), AdMobPolicy.retryMax)
+        XCTAssertEqual(AdMobPolicy.retryDelay(failures: 500), AdMobPolicy.retryMax)
+    }
+
+    func testUnitIDsFromInfoPlistFallBackToTestIDs() {
+        XCTAssertEqual(AdMobPolicy.unitID(nil, fallback: AdMobTestIDs.banner), AdMobTestIDs.banner)
+        XCTAssertEqual(AdMobPolicy.unitID("", fallback: AdMobTestIDs.banner), AdMobTestIDs.banner)
+        XCTAssertEqual(AdMobPolicy.unitID("$(VEIL_ADMOB_BANNER_ID)", fallback: AdMobTestIDs.banner), AdMobTestIDs.banner)
+        XCTAssertEqual(AdMobPolicy.unitID("none", fallback: AdMobTestIDs.banner), "")
+        XCTAssertEqual(AdMobPolicy.unitID(" ca-app-pub-1/2 ", fallback: AdMobTestIDs.banner), "ca-app-pub-1/2")
+        XCTAssertTrue(AdMobTestIDs.isTest(AdMobTestIDs.app))
+        XCTAssertTrue(AdMobTestIDs.isTest("ca-app-pub-3940256099942544/1033173712"))
+        XCTAssertFalse(AdMobTestIDs.isTest("ca-app-pub-1234567890123456/1234567890"))
+    }
+
+    func testPremiumIsDecodedFromServerAnswers() throws {
+        let me = try VeilDecoder.account(from: Data(#"{"today":{"minutes":3},"premium":true}"#.utf8))
+        XCTAssertTrue(me.premium)
+        let free = try VeilDecoder.account(from: Data(#"{"today":{"minutes":3}}"#.utf8))
+        XCTAssertFalse(free.premium)
+        XCTAssertThrowsError(try VeilDecoder.ad(from: Data(#"{"premium":true}"#.utf8))) { error in
+            XCTAssertEqual(error as? VeilAPIError, VeilAPIError("premium_no_ads"))
+        }
+        let ad = try VeilDecoder.ad(from: Data(#"{"id":"a1","mark":"M","title":"T","body":"B"}"#.utf8))
+        XCTAssertEqual(ad.id, "a1")
+    }
+}

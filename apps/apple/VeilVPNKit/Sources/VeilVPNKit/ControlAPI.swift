@@ -114,6 +114,8 @@ public struct AccountSnapshot: Equatable, Sendable {
     public var lifetime: Double
     public var wallet: String?
     public var hold: String?
+    /// VEIL Premium (no ads), as the control server reports it.
+    public var premium: Bool = false
 }
 
 public struct PoolSnapshot: Equatable, Sendable {
@@ -273,7 +275,8 @@ public enum VeilDecoder {
             claimable: JSONObj.double(obj, "claimable"),
             lifetime: JSONObj.double(obj, "lifetime"),
             wallet: JSONObj.string(obj, "wallet"),
-            hold: JSONObj.string(obj, "hold")
+            hold: JSONObj.string(obj, "hold"),
+            premium: JSONObj.bool(obj, "premium")
         )
     }
 
@@ -305,8 +308,10 @@ public enum VeilDecoder {
         )
     }
 
+    /// Throws `premium_no_ads` for a VEIL Premium member: the server sends `{ "premium": true }` instead of an ad.
     public static func ad(from data: Data) throws -> SponsorAd {
         let obj = try JSONObj.object(data)
+        if JSONObj.bool(obj, "premium") { throw VeilAPIError("premium_no_ads") }
         guard let id = JSONObj.string(obj, "id") else { throw VeilAPIError("bad_response") }
         return SponsorAd(id: id, mark: JSONObj.string(obj, "mark") ?? "", title: JSONObj.string(obj, "title") ?? "", body: JSONObj.string(obj, "body") ?? "", url: JSONObj.string(obj, "url"))
     }

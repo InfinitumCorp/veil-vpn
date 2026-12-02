@@ -31,10 +31,16 @@ final class VeilModel {
     var selectedID: String?
     var link = TunnelSnapshot()
     var settings = VeilSettings.default
-    var account: AccountSnapshot?
+    var account: AccountSnapshot? {
+        didSet { if let account { premium = account.premium } }
+    }
     var pool: PoolSnapshot?
     var revenue: RevenueSnapshot?
     var ad: SponsorAd?
+    /// VEIL Premium: no curated ad and no AdMob ad (the server's word, kept across launches).
+    var premium = UserDefaults.standard.bool(forKey: "veil-premium") {
+        didSet { AdMobAds.shared.setPremium(premium) }
+    }
     var blocked = 0
     var networkType = "none"
     var now = Date()
@@ -100,6 +106,8 @@ final class VeilModel {
         booted = true
         if uiTest { return }
         await reloadAccount()
+        AdMobAds.shared.setPremium(premium)
+        AdMobAds.shared.start()
         await loadServers()
         link = await tunnels.snapshot(previous: link)
         if settings.auto, link.state == .off, selectedID != nil {
@@ -114,6 +122,7 @@ final class VeilModel {
         if link.state != .off {
             await tunnels.disconnect()
             link = TunnelSnapshot(server: selectedID, region: link.region, proto: settings.tunnelProto)
+            AdMobAds.shared.naturalBreak()
             return
         }
         guard let server = selected else {
@@ -383,7 +392,15 @@ final class VeilModel {
     func loadRevenue() async { revenue = try? await client.revenue() }
 
     func loadAd() async {
-        let next = try? await client.ad(region: selected?.region ?? "global")
+        let next: SponsorAd?
+        do {
+            next = try await client.ad(region: selected?.region ?? "global")
+            premium = false
+        } catch let error as VeilAPIError where error.code == "premium_no_ads" {
+            premium = true
+            ad = nil
+            return
+        } catch { next = nil }
         if let next { ad = next }
         if link.state == .on, sceneActive, let ad {
             try? await client.adEvent(id: ad.id, kind: "view")

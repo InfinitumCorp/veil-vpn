@@ -205,6 +205,9 @@ struct ConnectScreen: View {
                 .overlay(alignment: .bottom) { Hairline() }
                 .padding(.top, 32)
             }
+            // AdMob (iOS): takes no space until an ad loads; never for Premium members.
+            AdMobBannerSlot(premium: model.premium)
+                .frame(maxWidth: .infinity)
         }
     }
 
