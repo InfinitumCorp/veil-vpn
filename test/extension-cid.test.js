@@ -59,6 +59,8 @@ test('extension: Sign in / Create a Cumulus ID, then sign out', async () => {
   assert.equal((await handlers.account()).signedIn, false);
   assert.deepEqual(await handlers.me(), { ok: 'anon' });
   assert.equal((await handlers.account()).signedIn, false);
+  // HRVST usage collection has no Cumulus ID token to use while signed out.
+  assert.deepEqual(await handlers.hrvstToken(), { token: null });
 
   // "Create a Cumulus ID": the authorize URL on the configured mirror, with prompt=create.
   await handlers.signIn({ create: true });
@@ -83,9 +85,11 @@ test('extension: Sign in / Create a Cumulus ID, then sign out', async () => {
   assert.equal(acct.signedIn, true); assert.equal(acct.profile.email, 'alice@cumuluscloud.app');
   assert.ok(closed.includes(2));
   assert.deepEqual(await handlers.me(), { ok: 1 });
+  assert.deepEqual(await handlers.hrvstToken(), { token: 'cid-access-token-0123456789' });
 
   await handlers.signOut();
   assert.equal((await handlers.account()).signedIn, false);
+  assert.deepEqual(await handlers.hrvstToken(), { token: null });
   assert.ok(calls.includes('POST https://ru-mirror.test/api/id/signout'));
   assert.deepEqual(await handlers.me(), { ok: 'anon' });   // still usable after signing out
   rmSync(dir, { recursive: true, force: true });

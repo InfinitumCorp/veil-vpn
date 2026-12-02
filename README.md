@@ -18,7 +18,7 @@ Ad revenue is pooled with the community and paid out in $VEIL.
 | `apps/apple/` | macOS 14 and iOS 17 app (SwiftUI) plus a Network Extension packet tunnel. Shared logic is the `VeilVPNKit` package | Package tests on Linux. Device tunnels need a signed Apple build. See `apps/apple/TESTING.md` |
 | `veil-vpn/` | The shared interface. In a normal web page it runs as a simulated demo; inside the extension it runs live | Working |
 | `shared/` | Reward and revenue-share rules (`economics.js`) and token signing (`token.js`) | Single source of truth |
-| `test/` | End-to-end tests (control + node, real sockets), Cumulus ID sign-in, VLESS / Shadowsocks link tests and a local Xray smoke test | 71 tests (the Xray smoke test needs Linux or `XRAY_BIN`); plus 24 Worker tests in `deploy/api` and JVM unit tests in `android/app/src/test` |
+| `test/` | End-to-end tests (control + node, real sockets), Cumulus ID sign-in, VLESS / Shadowsocks link tests and a local Xray smoke test | 75 tests (the Xray smoke test needs Linux or `XRAY_BIN`); plus 24 Worker tests in `deploy/api` and JVM unit tests in `android/app/src/test` |
 
 Requires Node.js 22.13 or newer. No third-party packages.
 
@@ -26,7 +26,7 @@ Requires Node.js 22.13 or newer. No third-party packages.
 
 ```bash
 cp .env.example .env        # then replace the three secrets
-npm test                    # 71 tests, including a local Xray smoke test (Linux, or set XRAY_BIN)
+npm test                    # 75 tests, including a local Xray smoke test (Linux, or set XRAY_BIN)
 npm run node                # terminal 1: VPN node on :9100, agent on :9101
 npm run control             # terminal 2: control server on :8787
 CONTROL_URL=http://127.0.0.1:8787 npm run build   # dist/extension and dist/firefox against this local control server
@@ -292,6 +292,29 @@ comes back signed in). Signing in ties the person's devices to one account.
 - **Site.** The landing page header keeps the `site/cumulus-id.js` button, now with **Create a Cumulus ID**
   next to sign-in (`window.CumulusID.create()`).
 - **Web demo.** `veil-vpn/` in a plain web page is a simulation with nothing to sign in to, so it is not gated.
+
+## HRVST usage collection (Infinitum user file)
+
+The Android app and the extensions send usage events to the signed-in person's Infinitum user file at
+Infinitum HRVST, through HRVST's official collector only.
+
+- `veil-vpn/hrvst-usage.js` is HRVST's `src/collector/hrvst-usage.js`, copied unchanged
+  (`test/hrvst.test.js` checks it against the HRVST worktree when that is on the machine). Re-copy it when
+  HRVST changes it.
+- `veil-vpn/hrvst.js` starts it with app id `veil-vpn` and the person's Cumulus ID access token, which the
+  interface gets from its backend (`hrvstToken`: the extension worker's stored token, or the Android
+  bridge's `CidSignIn.accessToken`). Signed out, events wait on the device (at most 100) and nothing is sent.
+- What is sent is an allowlist per event, narrower than the collector's own filter: `app_open` (surface),
+  `connect` (protocol, tor, block), `connect_failed` (an error code), `disconnect` (whole minutes, at most
+  1440), `setting` (which setting, on/off or a protocol name), `pass_unlocked`, `sign_in`. Never hosts, DNS,
+  IP addresses, the VPN location, Wi-Fi names, wallet addresses or profile fields.
+- **Server.** Set the HRVST origin at build time: `HRVST_URL=https://<hrvst host> npm run build`. It must be
+  https (or a local `http://127.0.0.1`). Unset, the build writes an empty `hrvst-config.js` and nothing is
+  collected; no production HRVST host is assumed in this repo. On the HRVST side, add
+  `https://appassets.androidplatform.net` (the Android WebView origin) to `HRVST_USAGE_ORIGINS`; extension
+  pages reach it through their host permission.
+- Disclosed in `site/privacy-body.html` (section 04), the app's Settings note, and the Play data-safety
+  answers in `store/play/listing.md`. The iOS / macOS app (native SwiftUI) does not send HRVST events yet.
 
 ## What Infinitum can't see
 

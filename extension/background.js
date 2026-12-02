@@ -267,6 +267,12 @@ export const handlers = {   // exported for tests; the popup reaches these by me
     if (error) await S.local.remove('cidError');
     return { signedIn: !!(cid && session), profile: cid?.profile || null, ...(error && { error }) };
   },
+  // HRVST usage collection: the Cumulus ID access token for the interface's collector (hrvst.js).
+  // Only extension pages reach this (see the sender check below); signed out, there is none.
+  hrvstToken: async () => {
+    const cid = await get('local', 'cid'); const session = await get('local', 'session');
+    return { token: cid?.token && session ? cid.token : null };
+  },
   signIn: (m) => signIn({ create: m.create === true }),
   signOut: () => signOut(),
   state: async () => (await get('session', 'conn')) || { state: 'off', server: await get('local', 'lastServer'), since: 0 },
