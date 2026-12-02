@@ -171,8 +171,11 @@ test('provision files are mode 600 and the pinned Xray checksums match the shell
       envFile: path.join(dir, 'node.env'), publicFile: path.join(dir, 'public.json'), fragmentFile: path.join(dir, 'fragment.txt'),
     };
     const result = await writeProvision({ vless: true, shadowsocks: true, ws: true, domain: 'vpn.example' }, files);
-    for (const [file, mode] of [[files.state, 0o600], [files.config, 0o640], [files.envFile, 0o600], [files.publicFile, 0o600], [files.fragmentFile, 0o600]]) {
-      assert.equal(statSync(file).mode & 0o777, mode, file);
+    // Windows has no POSIX permission bits (stat reports 0o666 / 0o444), so the mode check is Linux/macOS only.
+    if (process.platform !== 'win32') {
+      for (const [file, mode] of [[files.state, 0o600], [files.config, 0o640], [files.envFile, 0o600], [files.publicFile, 0o600], [files.fragmentFile, 0o600]]) {
+        assert.equal(statSync(file).mode & 0o777, mode, file);
+      }
     }
     const pubJson = JSON.parse(readFileSync(files.publicFile, 'utf8'));
     assert.equal(pubJson.vless.id, result.state.uuid);

@@ -73,7 +73,12 @@ async function curlVia(cfg, label, socks, targetUrl) {
   throw new Error(`${label} failed\n${last}`);
 }
 
-before(async () => {
+// The pinned asset is the Linux build of Xray, unpacked with python3 and driven with curl and openssl.
+// Elsewhere the test is skipped unless XRAY_BIN points at a local Xray binary.
+const SKIP = process.platform !== 'linux' && !(process.env.XRAY_BIN && existsSync(process.env.XRAY_BIN))
+  ? 'needs Linux (or XRAY_BIN) for the Xray smoke test' : false;
+
+if (!SKIP) before(async () => {
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-keyout', path.join(dir, 'key.pem'), '-out', path.join(dir, 'cert.pem'), '-days', '1', '-nodes', '-subj', '/CN=vpn.veil-test.example']);
   bin = await xrayBin();
   const prod = materialize({ vless: true, shadowsocks: true, ws: true, domain: 'vpn.example', sni: 'vpn.example' });
@@ -107,12 +112,13 @@ before(async () => {
 });
 
 after(() => {
+  if (SKIP) { rmSync(dir, { recursive: true, force: true }); return; }
   for (const p of procs) p.kill('SIGTERM');
   for (const s of closers) s.close();
   rmSync(dir, { recursive: true, force: true });
 });
 
-test('traffic passes over VLESS Reality, Shadowsocks-2022 and WebSocket', { timeout: 120_000 }, async () => {
+test('traffic passes over VLESS Reality, Shadowsocks-2022 and WebSocket', { timeout: 120_000, skip: SKIP }, async () => {
   const { node } = globalThis.__veilSmoke;
   const url = 'https://example.com/';
   const ok = (body) => { assert.match(body, /html/i); };
