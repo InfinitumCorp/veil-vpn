@@ -299,8 +299,11 @@ The Android app and the extensions send usage events to the signed-in person's I
 Infinitum HRVST, through HRVST's official collector only.
 
 - `veil-vpn/hrvst-usage.js` is HRVST's `src/collector/hrvst-usage.js`, copied unchanged
-  (`test/hrvst.test.js` checks it against the HRVST worktree when that is on the machine). Re-copy it when
-  HRVST changes it.
+  (`test/hrvst.test.js` checks it against HRVST's last commit when that repo is on the machine). Re-copy it
+  when HRVST changes it, then `npm run build` to refresh the Android copy.
+- It is started with `auto: false`: none of the collector's own error, web-vitals or campaign capture, so
+  every event goes through VEIL's allowlist below. Each event carries the collector's random `eid`, which
+  HRVST uses to drop a batch sent twice.
 - `veil-vpn/hrvst.js` starts it with app id `veil-vpn` and the person's Cumulus ID access token, which the
   interface gets from its backend (`hrvstToken`: the extension worker's stored token, or the Android
   bridge's `CidSignIn.accessToken`). Signed out, events wait on the device (at most 100) and nothing is sent.
@@ -314,7 +317,12 @@ Infinitum HRVST, through HRVST's official collector only.
   `https://appassets.androidplatform.net` (the Android WebView origin) to `HRVST_USAGE_ORIGINS`; extension
   pages reach it through their host permission.
 - Disclosed in `site/privacy-body.html` (section 04), the app's Settings note, and the Play data-safety
-  answers in `store/play/listing.md`. The iOS / macOS app (native SwiftUI) does not send HRVST events yet.
+  answers in `store/play/listing.md`.
+- iOS / macOS: `VeilVPNKit/HRVSTUsage.swift` ports the collector's rules onto the same HRVST API (with
+  `eid`), and `VeilUsage.swift` carries the same allowlist. The server comes from `VEIL_HRVST_URL` in
+  `Config/Shared.xcconfig` (empty: off). The token is read from the Keychain (`cid-token`).
+- **Currently dormant.** HRVST accepts events only with a Cumulus ID token, and VEIL VPN has had no
+  sign-in since 2026-11-13. Until William brings sign-in back on a surface, nothing reaches HRVST.
 
 ## What Infinitum can't see
 
