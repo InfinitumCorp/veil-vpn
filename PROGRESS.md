@@ -17,7 +17,7 @@ Branch `feat/veil-vpn-12h-claude-build`. Newest first.
   language files differ from `veil-vpn/` (the site catalog was missing three Connect strings; regenerated).
 - README's sign-in section said a **Sign in** link stays at the top; there is none since `90f2ca2`. Fixed.
 - Android lint: `SwitchIntDef` (NetworkGuard) and `StaticFieldLeak` (GoBackend holds the application
-  context) cleared. `assembleDebug testDebugUnitTest lintDebug`: BUILD SUCCESSFUL. `npm test`: 80 pass,
+  context) cleared. `assembleDebug testDebugUnitTest lintDebug`: BUILD SUCCESSFUL. `npm test`: 79 pass,
   1 skipped. `deploy/api`: 24 pass.
 - `site/privacy.html` was edited by hand again for the same sentence as `privacy-body.html`: this session's
   privacy hook will not run `scripts/product-site.mjs` (it holds a contact address). Regenerate to confirm.
