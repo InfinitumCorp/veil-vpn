@@ -7,7 +7,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
-import { APP, EVENTS, usageProps, startUsage } from '../veil-vpn/hrvst.js';
+import { APP, EVENTS, SCREENS, usageProps, startUsage } from '../veil-vpn/hrvst.js';
 
 const COLLECTOR = new URL('../veil-vpn/hrvst-usage.js', import.meta.url);
 const ANDROID_COLLECTOR = new URL('../android/app/src/main/assets/www/hrvst-usage.js', import.meta.url);
@@ -121,4 +121,38 @@ test('hrvst: events wait for a Cumulus ID token, then go to HRVST with it', asyn
   for (const e of sent) assert.match(e.eid, /^[A-Za-z0-9_-]{8,40}$/);   // the HRVST server's EVENT_ID rule
   for (const e of sent) assert.deepEqual(Object.keys(e).filter((k) => !['name', 'at', 'eid', 'props'].includes(k)), []);
   assert.doesNotMatch(JSON.stringify(sent), /example\.com|203\.0|host/);
+});
+
+test('hrvst: tab changes go to HRVST as the catalog event screen.view, through the collector', async () => {
+  const listeners = {};
+  const target = { addEventListener: (n, f) => { (listeners[n] ||= []).push(f); }, dispatchEvent: (e) => { for (const f of listeners[e.type] || []) f(e); return true; } };
+  const requests = [];
+  const fetch = async (url, init) => { requests.push({ url, body: JSON.parse(init.body) }); return { ok: true, status: 200, json: async () => ({ ok: true }) }; };
+  const timers = [];
+  const sandbox = {
+    window: target, document: { addEventListener() {}, visibilityState: 'visible' }, fetch,
+    setTimeout: (f) => { timers.push(f); return timers.length; }, clearTimeout: () => {}, Date, JSON, Promise, Error, Number, String, Object, Array, Math, Uint8Array,
+  };
+  vm.runInNewContext(readFileSync(COLLECTOR, 'utf8'), sandbox);
+
+  const usage = startUsage({ endpoint: 'https://hrvst.test', fetchToken: async () => ({ token: 'cid-access' }), surface: 'extension', collector: target.HRVSTUsage, target });
+  await tick();
+  assert.deepEqual([...SCREENS], ['connect', 'servers', 'earn', 'revenue', 'settings']);
+  usage.screen('connect');
+  usage.screen('connect');            // the same tab again: not recorded twice
+  usage.screen('servers');
+  usage.screen('pk_9f3a?host=x');     // not a tab: dropped
+  usage.screen('settings');
+  for (const f of timers.splice(0)) f();   // the collector's flush timer
+  await tick(); await tick();
+
+  const sent = requests.filter((r) => r.url === 'https://hrvst.test/v1/usage/events').flatMap((r) => r.body.events);
+  const views = sent.filter((e) => e.name === 'screen.view');
+  assert.deepEqual(views.map((e) => e.props), [
+    { route: '/connect' },
+    { route: '/servers', from: '/connect' },
+    { route: '/settings', from: '/servers' },
+  ]);
+  // The collector-off path exposes screen() too, so the interface can call it unconditionally.
+  assert.doesNotThrow(() => startUsage({}).screen('connect'));
 });

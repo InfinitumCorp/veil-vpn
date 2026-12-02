@@ -38,6 +38,12 @@ export const EVENTS = {
   sign_in: {},
 };
 
+/**
+ * The interface's tabs. A tab change goes to HRVST as the catalog event `screen.view` through the
+ * collector's own `screen()` helper, with only the tab and the tab before it (never a hash or query).
+ */
+export const SCREENS = new Set(['connect', 'servers', 'earn', 'revenue', 'settings']);
+
 /** The allowed, cleaned properties for one event, or null when VEIL VPN does not record that event. */
 export function usageProps(name, props = {}) {
   const spec = EVENTS[name];
@@ -56,7 +62,7 @@ export function usageProps(name, props = {}) {
  * reads the token synchronously, so the latest answer is kept here and refreshed by `refresh()`.
  */
 export function startUsage({ endpoint, fetchToken, surface, collector = globalThis.HRVSTUsage, target = globalThis }) {
-  const off = { track() {}, refresh: async () => null, active: false };
+  const off = { track() {}, screen() {}, refresh: async () => null, active: false };
   if (!endpoint || !collector?.init || typeof fetchToken !== 'function') return off;
   let token = null;
   let first = true;
@@ -82,6 +88,15 @@ export function startUsage({ endpoint, fetchToken, surface, collector = globalTh
     if (p) usage.track(name, Object.keys(p).length ? p : undefined);
   }
 
+  // Only a change of tab is recorded, and only between known tabs.
+  let shown = null;
+  function screen(view) {
+    if (!SCREENS.has(view) || view === shown || typeof usage.screen !== 'function') return;
+    const from = shown;
+    shown = view;
+    usage.screen(`/${view}`, from ? `/${from}` : undefined);
+  }
+
   refresh().then(() => track('app_open', { surface }));
-  return { track, refresh, active: true };
+  return { track, screen, refresh, active: true };
 }

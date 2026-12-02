@@ -254,6 +254,7 @@ const route = () => {
   const v = VIEWS.includes(h) ? h : 'connect';
   VIEWS.forEach((n) => { $(`#view-${n}`).hidden = n !== v; });
   $$('[data-nav]').forEach((a) => (a.dataset.nav === v ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
+  usage.screen(v);
   if (v === 'revenue') renderRevenue();
   if (v === 'earn') renderEarn();
   if (v === 'servers' || v === 'connect') retryServers();

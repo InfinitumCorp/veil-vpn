@@ -270,9 +270,11 @@ A user who turns the switch on is matched against those lists only when the node
 The Android app and the browser extensions sign people in with Cumulus ID (Infinitum's one sign-in,
 `id.cumuluscloud.app`). There is no VEIL password or PIN. **Signing in is optional: anyone can use VEIL VPN
 without logging in.** With no sign-in, the app and the extension get an anonymous session and every feature
-works, including connecting. The **Sign in** link at the top stays, and opens **Sign in with Cumulus ID** and
-**Create a Cumulus ID** (the same authorize request with `prompt=create`; Cumulus ID's page offers sign-up and
-comes back signed in). Signing in ties the person's devices to one account.
+works, including connecting. Since William's 2026-11-13 direction ("No sign-in at all", commit `90f2ca2`) the
+interface shows **no** sign-in screen or link; the plumbing below stays in the Android bridge and the extension
+worker (`signIn`, with `create` for **Create a Cumulus ID**, the same authorize request with `prompt=create`)
+so a sign-in entry can come back without new server work. Signing in would tie the person's devices to one
+account.
 
 - **Flow.** OAuth 2.0 code + PKCE, client `veil-vpn`. The app opens `/api/id/authorize` in a Custom Tab
   (Android) or a new tab (extension). Cumulus ID returns to `https://infinitumveilvpn.app/app-signin/?to=<app>`
@@ -309,7 +311,9 @@ Infinitum HRVST, through HRVST's official collector only.
   bridge's `CidSignIn.accessToken`). Signed out, events wait on the device (at most 100) and nothing is sent.
 - What is sent is an allowlist per event, narrower than the collector's own filter: `app_open` (surface),
   `connect` (protocol, tor, block), `connect_failed` (an error code), `disconnect` (whole minutes, at most
-  1440), `setting` (which setting, on/off or a protocol name), `pass_unlocked`, `sign_in`. Never hosts, DNS,
+  1440), `setting` (which setting, on/off or a protocol name), `pass_unlocked`, `sign_in`, and the catalog event
+  `screen.view` (through the collector's `screen()`: the tab opened and the tab before it, one of connect,
+  servers, earn, revenue, settings). Never hosts, DNS,
   IP addresses, the VPN location, Wi-Fi names, wallet addresses or profile fields.
 - **Server.** Set the HRVST origin at build time: `HRVST_URL=https://<hrvst host> npm run build`. It must be
   https (or a local `http://127.0.0.1`). Unset, the build writes an empty `hrvst-config.js` and nothing is
