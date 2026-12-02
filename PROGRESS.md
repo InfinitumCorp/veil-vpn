@@ -4,6 +4,20 @@ Branch `feat/veil-vpn-12h-claude-build`. Newest first.
 
 ## 2 December 2026
 
+- **API tests no longer call production.** `deploy/api/test/worker.test.js` sent the VEIL Premium check to
+  the real Cumulus billing hub with a test token (two 5 s timeouts per run) and probed the real bundled
+  nodes with a test agent secret. Both now go to stubs; the sign-in test also checks that Premium is asked
+  with each person's own CID token. Suite: 24 pass, about 8 s instead of 22 s.
+- **HRVST check (this round).** The vendored collector in `veil-vpn/` and the Android assets is still
+  byte-identical to HRVST's `src/collector/hrvst-usage.js`. Every surface sends only through
+  `POST /v1/usage/consents` and `/v1/usage/events` with a Cumulus ID token, as HRVST's README requires.
+  There is no CSP on the app, extension or site to widen, and the extension already has `<all_urls>`.
+  **Collection is dormant in practice:** VEIL VPN has had no sign-in since William's 2026-11-13 direction
+  ("No sign-in at all", commit `90f2ca2`), so no surface holds a Cumulus ID token and HRVST accepts none
+  without one. Bringing sign-in back is William's decision and a UI change, so it was not done here.
+  The same applies to Cumulus ID on iOS / macOS.
+- Android `assembleDebug testDebugUnitTest`: BUILD SUCCESSFUL. `npm test`: 74 pass, 1 skipped (Linux only).
+
 - **iOS / macOS HRVST usage collection** (`apps/apple`): `VeilVPNKit/HRVSTUsage.swift` is a port of HRVST's
   official collector onto the same HRVST HTTP API (`POST /v1/usage/consents`, `POST /v1/usage/events`) with
   the collector's rules (name pattern, 8 props, blocked identity/location keys, 100 waiting, flush at 20 or
@@ -31,7 +45,9 @@ Branch `feat/veil-vpn-12h-claude-build`. Newest first.
 ## Open
 
 - HRVST host for production builds (`HRVST_URL`) and `HRVST_USAGE_ORIGINS` on the HRVST server.
-- Cumulus ID sign-in on iOS / macOS (stores `cid-token`; HRVST collection starts then).
+- Decision for William: VEIL VPN is sign-in free (2026-11-13), but HRVST collection needs a Cumulus ID
+  token. Until sign-in returns on some surface, HRVST collects nothing from VEIL VPN. The same decision
+  covers Cumulus ID sign-in on iOS / macOS, which would store `cid-token`.
 - VEIL VPN's own AdMob app and ad units (Android and iOS) before store builds.
 - `site/privacy.html` was edited by hand to match `site/privacy-body.html`; regenerate with
   `node scripts/product-site.mjs` to confirm.
