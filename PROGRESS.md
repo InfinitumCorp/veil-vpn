@@ -172,6 +172,8 @@ Branch `feat/veil-vpn-12h-claude-build`. Newest first.
 
 - Round check 2026-12-03 (session 16): added a test proving Amazon Cognito is absent from every tracked file (sign-in paths, COGNITO_* settings, Amplify deps). `npm test` 95 (94 pass, 1 Linux-only skip); Android `assembleDebug testDebugUnitTest lintDebug` pass.
 
+- Round check 2026-12-03 (store launch round, 3 Dec): Cognito removal re-checked with `git grep` (only the guard test and this file name it). `npm test` 95 (94 pass, 1 Linux-only skip). Android `gradlew assembleDebug testDebugUnitTest lintDebug` BUILD SUCCESSFUL on the clean worktree; device 14840705AJ005129 has `com.infinitum.veilvpn.debug` and an empty crash log buffer (no FATAL EXCEPTION). Still open and needing William: `ITSAppUsesNonExemptEncryption` (not guessed), the HRVST consent gate for store review, and the Cumulus ID `provider=` hint (infinitum-nexus, not this repo).
+
 ## Open
 
 - HRVST host for production builds (`HRVST_URL`) and `HRVST_USAGE_ORIGINS` on the HRVST server.
