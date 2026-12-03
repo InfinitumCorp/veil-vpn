@@ -2,6 +2,19 @@
 
 Branch `feat/veil-vpn-12h-claude-build`. Newest first.
 
+## 3 December 2026 (12-hour session, round check at a72eb14, 11:10 MSK)
+
+- **Gate, clean:** `cd android && ./gradlew --no-daemon clean assembleDebug testDebugUnitTest lintDebug` BUILD SUCCESSFUL
+  in 2m 27s (exit 0; `veilxray.aar` built by `preBuild`). `npm test`: 96 tests, 95 pass, 1 skipped (Linux-only Xray
+  smoke test), 0 fail.
+- **Store rules, checked:** `git grep -i cognito` finds only docs and the guard test (`test/store-rules.test.js`, passing).
+  Account deletion, PrivacyInfo.xcprivacy and the Play data-safety doc are present. HRVST is the official collector with
+  `HRVST_URL` empty, so collection stays idle.
+- **No new code gap found.** Every open item needs William, infinitum-nexus, or a production credential, and each is
+  already in `_WILLIAM-6H-QUEUE.md`: the HRVST consent gate (STORE-LAUNCH-RULES section 5), the sign-in screen copy
+  (a visible UI change), the Cumulus ID `provider=google|apple` hint and ID-server redeploy, `ITSAppUsesNonExemptEncryption`,
+  production AdMob IDs (TEST IDs stay), and the debug-key reinstall on the test phone.
+
 ## 3 December 2026 (12-hour session, round check at edd68ed, 10:11 MSK)
 
 - **Gate, clean on edd68ed:** `cd android && ./gradlew --no-daemon clean assembleDebug testDebugUnitTest lintDebug`
