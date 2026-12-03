@@ -2,6 +2,22 @@
 
 Branch `feat/veil-vpn-12h-claude-build`. Newest first.
 
+## 3 December 2026 (12-hour session, round check at 7c627e9, ship-in-48h round)
+
+- **Android gate, clean:** `cd android && ./gradlew --no-daemon clean assembleDebug testDebugUnitTest lintDebug`
+  BUILD SUCCESSFUL in 3m 29s (exit 0). `veilxray.aar` came from the `preBuild` step, not a hand copy.
+- **Device 14840705AJ005129:** the new debug APK was refused (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`: the phone's
+  `com.infinitum.veilvpn.debug` has a different debug key). Not uninstalled, because that wipes app data. The installed
+  build launched (pid live) with 0 `FATAL EXCEPTION` in the crash buffer. Needs William: an uninstall-and-reinstall
+  decision, or keep the old debug key.
+- **Section 0 (Cognito):** `git grep -i cognito` finds only `PROGRESS.md`, `RELEASE-NOTES.md` and the guard test in
+  `test/store-rules.test.js`. `npm test`: 96 tests, 95 pass, 1 skipped (Linux-only Xray smoke test), 0 fail.
+- **HRVST:** `veil-vpn/hrvst-usage.js` is the official collector; `HRVST_URL` is empty, so collection stays idle. No host
+  was invented. The always-on-vs-consent conflict (STORE-LAUNCH-RULES section 5) is still open for William.
+- **Store rules still open (not code gaps here):** Google and Apple buttons on the sign-in screen (the app has no sign-in
+  screen to add them to without a UI change, and the Cumulus ID `provider=` hint lives in infinitum-nexus), production AdMob
+  IDs (TEST IDs stay), `ITSAppUsesNonExemptEncryption`.
+
 ## 3 December 2026 (12-hour session, round check after 182a907, 09:50 MSK)
 
 - **Gate, clean:** `npm test`: 96 tests, 95 pass, 1 skipped (Linux-only Xray smoke test), 0 fail. Android
