@@ -4,6 +4,9 @@ Branch `feat/veil-vpn-12h-claude-build`. Newest first.
 
 ## 3 December 2026
 
+- **Apple team set.** `apps/apple/Config/Shared.xcconfig` now has `DEVELOPMENT_TEAM = WBD4HHG5RP` (Infinitum Corporation, enrolled
+  2026-12-03; Team ID is not secret). Signing certificates and provisioning stay with William. `npm test` 94 (93 pass, 1 Linux-only skip);
+  Android `assembleDebug testDebugUnitTest lintDebug` pass. No Cognito code remains (checked with `git grep`).
 - **Store launch rules (William, 3 Dec).**
   - *In-app account deletion.* New `POST /v1/account/delete` (`control/core.js`, needs `{ confirm: true }`): erases every
     session of the person (all devices when signed in with Cumulus ID, else this device's), live connections and tunnel
