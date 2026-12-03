@@ -2,6 +2,18 @@
 
 Branch `feat/veil-vpn-12h-claude-build`. Newest first.
 
+## 3 December 2026 (12-hour session, clean gate round, 04:55 MSK)
+
+- **Gate on a clean build.** `android`: `./gradlew --no-daemon clean assembleDebug testDebugUnitTest lintDebug`
+  BUILD SUCCESSFUL in 3m 17s (`veilxray.aar` built by the `preBuild` task). `npm test`: 96 tests, 95 pass,
+  1 skipped (Linux-only Xray smoke test), 0 fail.
+- **Store-rule checks:** `git grep -i cognito` and `git grep -i amplify` find only `PROGRESS.md` and the guard test
+  `test/store-rules.test.js`. No sign-in, setting or dependency is left.
+- **Device not touched this round.** `com.infinitum.veilvpn.debug` on 14840705AJ005129 is still the 29 Nov build; the
+  new debug APK needs an uninstall (different debug key), which is queued for William in `_WILLIAM-6H-QUEUE.md`.
+- **No new code gap.** The open items are the Open list below and need William, the infinitum-nexus repo, or a
+  production credential.
+
 ## 3 December 2026 (12-hour session, gate check, 04:50 MSK)
 
 - **Gate, this worktree at `d5646e5` (clean, no uncommitted work to continue).** `npm test`: 96 tests, 95 pass, 1 skipped (Linux-only
