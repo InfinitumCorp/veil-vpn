@@ -2,6 +2,21 @@
 
 Branch `feat/veil-vpn-12h-claude-build`. Newest first.
 
+## 3 December 2026 (12-hour session, round check after HRVST sync, 07:10 MSK)
+
+- **Gate, clean:** `cd android && ./gradlew --no-daemon clean assembleDebug testDebugUnitTest lintDebug` BUILD SUCCESSFUL
+  in 2m 14s (`veilxray.aar` built by `preBuild`). `npm test`: 96 tests, 95 pass, 1 skipped (Linux-only Xray smoke test), 0 fail.
+- **HRVST copies are current.** `veil-vpn/hrvst-usage.js` and `android/app/src/main/assets/www/hrvst-usage.js` are
+  byte-identical (CRLF aside) to HRVST's committed `src/collector/hrvst-usage.js` in `_wt-hrvst-claude-8h` (its latest
+  collector change is `d0bcc3d`). The collector copy is unchanged here and the endpoint hook `HRVST_URL` stays empty.
+- **Section 0 (Cognito):** `git grep -i cognito` finds only `PROGRESS.md` and `test/store-rules.test.js`. Nothing to remove.
+- **Device 14840705AJ005129:** `com.infinitum.veilvpn.debug` (the 29 Nov build) launched with pid 4311; `logcat -d` has
+  0 `FATAL EXCEPTION`. The new debug APK is still not installed: its debug key differs (install refused), and uninstalling
+  wipes the phone's data, so that stays queued for William.
+- **No new code gap found.** No TODO/FIXME markers in product code. Open items are the Open list below: they need William's
+  decision (HRVST consent gate, `ITSAppUsesNonExemptEncryption`, the device uninstall), a production AdMob unit, or the
+  infinitum-nexus repo (the Cumulus ID `provider=` hint and the account-deletion endpoint).
+
 ## 3 December 2026 (12-hour session, store-rules and HRVST recheck, 05:20 MSK)
 
 - **Android gate, clean:** `cd android && ./gradlew --no-daemon clean assembleDebug testDebugUnitTest lintDebug`
