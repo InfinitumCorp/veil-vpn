@@ -2,6 +2,19 @@
 
 Branch `feat/veil-vpn-12h-claude-build`. Newest first.
 
+## 3 December 2026 (12-hour session, round check at c685893, 08:13 MSK)
+
+- **Gate, clean:** `npm test`: 96 tests, 95 pass, 1 skipped (Linux-only Xray smoke test), 0 fail. Android
+  `cd android && ./gradlew --no-daemon clean assembleDebug testDebugUnitTest lintDebug`: BUILD SUCCESSFUL in 2m 45s
+  (exit 0; `veilxray.aar` built by `preBuild`).
+- **Cognito:** `git grep -i cognito` finds only `PROGRESS.md`, `RELEASE-NOTES.md` and the guard test
+  `test/store-rules.test.js`; the guard passes. Nothing to remove.
+- **HRVST:** `HRVSTUsage.init` runs with app id `veil-vpn` (`hrvst.js`); `track()` is hooked on connect,
+  connect_failed, disconnect, pass unlock and settings changes (`app.js`). `HRVST_URL` is empty, so nothing is sent.
+- **No new code gap found this round.** Remaining items need William or another repo: the consent gate (STORE-LAUNCH-RULES
+  section 5), production AdMob IDs, `ITSAppUsesNonExemptEncryption`, the Cumulus ID `provider=` hint, and the
+  debug-key reinstall on the TECNO KM4 (uninstall wipes data).
+
 ## 3 December 2026 (12-hour session, round check after HRVST sync, 07:10 MSK)
 
 - **Gate, clean:** `cd android && ./gradlew --no-daemon clean assembleDebug testDebugUnitTest lintDebug` BUILD SUCCESSFUL
