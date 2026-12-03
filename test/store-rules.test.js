@@ -77,7 +77,8 @@ test('amazon cognito is not offered anywhere: no sign-in path, setting or depend
   const files = execFileSync('git', ['ls-files'], { cwd: root, encoding: 'utf8' }).split('\n').filter(Boolean);
   const offenders = [];
   for (const f of files) {
-    if (f === 'PROGRESS.md' || f === 'test/store-rules.test.js') continue;
+    // The ship log and release notes name Cognito only to record its removal.
+    if (f === 'PROGRESS.md' || f === 'RELEASE-NOTES.md' || f === 'test/store-rules.test.js') continue;
     if (/\.(png|jpg|jpeg|gif|ico|webp|aar|jar|woff2?|zip|keystore)$/i.test(f)) continue;
     const p = path.join(root, f);
     if (!existsSync(p)) continue;

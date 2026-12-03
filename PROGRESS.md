@@ -288,3 +288,5 @@ Full checklist with the William-only items: `RELEASE-NOTES.md`.
 - Cognito: absent from tracked code (guard test passes).
 - Open for William: HRVST consent gate or no-HRVST store build; `ITSAppUsesNonExemptEncryption`; production AdMob IDs; Cumulus ID `provider=` hint and ID-server redeploy; HRVST production host; signing keystores; merges and deploys.
 - Not changed on purpose: `auto-deploy.yml` (30-minute cron and production deploy runner). Changing its schedule or runner changes production deploys, so it needs William's OK.
+
+- Round check 2026-12-03 (12-hour session, HEAD dc05f3c): fixed the Cognito guard in `test/store-rules.test.js` so it skips `RELEASE-NOTES.md`, which names Cognito only to record its removal (it was failing the suite). `npm test` 96 (95 pass, 1 Linux-only skip, 0 fail). Android `./gradlew --no-daemon assembleDebug testDebugUnitTest lintDebug` BUILD SUCCESSFUL (exit 0). Device 14840705AJ005129: `adb logcat -b crash` shows 0 FATAL EXCEPTION; `com.infinitum.veilvpn.debug` is not running at this check (pidof empty). The new debug APK was not installed (different debug key; not uninstalled because that wipes app data).
