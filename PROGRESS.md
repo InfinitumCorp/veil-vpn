@@ -2,6 +2,24 @@
 
 Branch `feat/veil-vpn-12h-claude-build`. Newest first.
 
+## 3 December 2026 (12-hour session, gate check, 04:50 MSK)
+
+- **Gate, this worktree at `d5646e5` (clean, no uncommitted work to continue).** `npm test`: 96 tests, 95 pass, 1 skipped (Linux-only
+  Xray smoke test), 0 fail. Android `gradlew --no-daemon clean assembleDebug testDebugUnitTest lintDebug`: BUILD SUCCESSFUL
+  (clean, not cached; `veilxray.aar` built by the `preBuild` task).
+- **Device 14840705AJ005129:** `com.infinitum.veilvpn.debug` is running (live pid), crash buffer empty (no FATAL EXCEPTION).
+  The new debug build is not installed: `adb install -r` is refused by the different debug signing key, and uninstalling wipes
+  the phone's data. This needs William's OK (queued in `_WILLIAM-6H-QUEUE.md`).
+- **Cognito:** `git grep -i cognito` finds only `PROGRESS.md` and the guard test in `test/store-rules.test.js`. Nothing to remove.
+- **AdMob:** Android uses Google's official TEST app, banner and interstitial IDs (`android/app/build.gradle.kts`), each marked
+  `// TEST`. No VEIL VPN production units exist in this repo; no other product's units were added.
+- **HRVST:** `veil-vpn/hrvst-usage.js` and the Android copy match HRVST's committed `src/collector/hrvst-usage.js`. The HRVST
+  worktree has no uncommitted collector change now. The endpoint hook `HRVST_URL` is empty, so collection stays idle. The
+  product has no CSP, so no `connect-src` change is needed. HRVST's always-on collection still waits for William's consent
+  decision (STORE-LAUNCH-RULES §5); the code is unchanged.
+- **Unchanged, outside this repo or needing William:** the Cumulus ID `provider=google|apple` hint and account-deletion endpoint
+  (infinitum-nexus `packages/cid`), `ITSAppUsesNonExemptEncryption`, the production AdMob units, and the HRVST consent gate.
+
 ## 3 December 2026 (12-hour round check, 04:30 MSK)
 
 - **Baseline on this worktree (clean at start, `dc3f5de`).** `npm test`: 96 tests, 95 pass, 1 skipped (Linux-only Xray
