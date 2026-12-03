@@ -106,6 +106,7 @@ function demoBackend() {
     async claim() { const n = S.pending; S.pending = 0; save(); return { queued: n > 0 ? 1 : 0 }; },
     setEarn(v) { earn = v; },
     async manual() { throw new Error('demo_manual'); },
+    async deleteAccount() { S = fresh(); save(); return { ok: true }; },
     // The demo is a simulation with nothing to sign in to; the app and the extension use Cumulus ID.
     async account() { return { signedIn: true, demo: true }; },
   };
@@ -164,6 +165,8 @@ function liveBackend() {
     account: () => raw('account'),
     signIn: (create) => raw('signIn', { create: !!create }),
     signOut: () => raw('signOut'),
+    // In-app account deletion: erases this person's VEIL data on the server and on this device.
+    deleteAccount: () => raw('deleteAccount'),
   };
 }
 
@@ -542,6 +545,28 @@ $('#wallet-form').addEventListener('submit', async (e) => {
     paintWallet(m.wallet); toast(m.wallet ? 'Linked' : 'Unlinked');
   } catch (err) { toast(errText(err)); }
 });
+// Delete account and data (App Store 5.1.1(v), Google Play account deletion): two taps, no dialog.
+{
+  const btn = $('#delete-account'); let armed = 0;
+  btn.addEventListener('click', async () => {
+    if (!armed) {
+      btn.textContent = 'Tap again to delete';
+      armed = setTimeout(() => { armed = 0; btn.textContent = 'Delete'; }, 6000);
+      return;
+    }
+    clearTimeout(armed); armed = 0; btn.disabled = true;
+    try {
+      if (conn.state === 'on') await api.disconnect().catch(() => {});
+      await api.deleteAccount();
+      try { localStorage.removeItem(SET_KEY); } catch { /* storage unavailable */ }
+      Object.assign(SET, DEFAULT_SET);
+      $$('[data-set]').forEach((el) => { const k = el.dataset.set; if (el.type === 'checkbox') el.checked = !!SET[k]; else el.value = SET[k]; });
+      paintWallet(null); usage.refresh?.();
+      toast('Your VEIL account and data were deleted');
+    } catch (err) { toast(errText(err)); }
+    btn.disabled = false; btn.textContent = 'Delete';
+  });
+}
 $$('[data-set]').forEach((el) => {
   const k = el.dataset.set;
   if (el.type === 'checkbox') el.checked = !!SET[k]; else el.value = SET[k];

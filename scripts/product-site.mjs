@@ -237,8 +237,11 @@ writeFileSync(path.join(out, 'veil.js'), js);
 writeFileSync(path.join(out, 'index.html'), page({ title: 'VEIL&lt;/&gt;™ VPN: free, private, shared', desc, body: home }));
 writeFileSync(path.join(out, 'privacy.html'), page({ route: '/privacy', title: 'VEIL&lt;/&gt;™ VPN privacy policy', desc: 'What VEIL</>™ VPN collects, what it never collects, and why.', body: privacy }));
 writeFileSync(path.join(out, '404.html'), page({ route: '/404', title: 'Page not found · VEIL&lt;/&gt;™ VPN', desc: 'This page does not exist.', body: notFound, robots: 'noindex, follow' }));
+// Public account-deletion page (Google Play account-deletion policy). Its text: store/account-delete-body.html.
+mkdirSync(path.join(out, 'account'), { recursive: true });
+writeFileSync(path.join(out, 'account', 'delete.html'), page({ route: '/account/delete', title: 'Delete your VEIL&lt;/&gt;™ VPN account and data', desc: 'How to delete your VEIL VPN account and the data VEIL keeps about you, in the app or the browser extension.', body: readFileSync(path.join(root, 'store', 'account-delete-body.html'), 'utf8').trim() }));
 writeFileSync(path.join(out, 'robots.txt'), `User-agent: *\nContent-Signal: search=yes, ai-input=yes\nAllow: /\n\nSitemap: ${ORIGIN}/sitemap.xml\n`);
 const day = new Date().toISOString().slice(0, 10);
-writeFileSync(path.join(out, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url><loc>${ORIGIN}/</loc><lastmod>${day}</lastmod></url>\n  <url><loc>${ORIGIN}/privacy</loc><lastmod>${day}</lastmod></url>\n</urlset>\n`);
-writeFileSync(path.join(out, 'llms.txt'), `# VEIL</>™ VPN\n\n> ${desc}\n\n- [Privacy policy](${ORIGIN}/privacy)\n- [VEIL</>™ browser](https://infinitumveil.app/)\n- [All Infinitum apps](${HUB}/)\n`);
+writeFileSync(path.join(out, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url><loc>${ORIGIN}/</loc><lastmod>${day}</lastmod></url>\n  <url><loc>${ORIGIN}/privacy</loc><lastmod>${day}</lastmod></url>\n  <url><loc>${ORIGIN}/account/delete</loc><lastmod>${day}</lastmod></url>\n</urlset>\n`);
+writeFileSync(path.join(out, 'llms.txt'), `# VEIL</>™ VPN\n\n> ${desc}\n\n- [Privacy policy](${ORIGIN}/privacy)\n- [Delete your account and data](${ORIGIN}/account/delete)\n- [VEIL</>™ browser](https://infinitumveil.app/)\n- [All Infinitum apps](${HUB}/)\n`);
 console.log('Wrote site/ in the VEIL</> look (infinitumveil.app)');

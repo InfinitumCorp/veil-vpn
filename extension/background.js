@@ -284,6 +284,15 @@ export const handlers = {   // exported for tests; the popup reaches these by me
   },
   signIn: (m) => signIn({ create: m.create === true }),
   signOut: () => signOut(),
+  // In-app account deletion: the server erases this person's VEIL data, then this browser forgets it too.
+  deleteAccount: async () => {
+    const c = await get('session', 'conn');
+    if (c && c.state !== 'off') await disconnect();
+    await api('/v1/account/delete', { method: 'POST', body: { confirm: true } });
+    await signOut();
+    await S.local.remove(['lastServer', 'settings']);
+    return { ok: true };
+  },
   state: async () => (await get('session', 'conn')) || { state: 'off', server: await get('local', 'lastServer'), since: 0 },
   servers: async () => (await api('/v1/servers')).servers,
   connect: (m) => connect(String(m.server)),

@@ -1,6 +1,7 @@
 import SwiftUI
 import VeilVPNKit
 #if os(iOS) && canImport(GoogleMobileAds)
+import AppTrackingTransparency
 import GoogleMobileAds
 import UIKit
 #if canImport(UserMessagingPlatform)
@@ -47,7 +48,7 @@ final class AdMobAds {
         guard enabled, !started else { return }
         started = true
         #if os(iOS) && canImport(GoogleMobileAds)
-        requestConsentThenStart()
+        requestTrackingThenConsent()
         #endif
     }
 
@@ -73,7 +74,26 @@ final class AdMobAds {
     private var interstitialFailures = 0
     private lazy var fullScreen = FullScreenDelegate { [weak self] in self?.loadInterstitial() }
 
+    /// App Tracking Transparency comes before any ad request (App Store 5.1.2): the system asks once, while
+    /// the app is in front. Without permission, ads are requested non-personalized (`npa`), which does not
+    /// use the advertising identifier for tracking.
+    private func requestTrackingThenConsent() {
+        guard ATTrackingManager.trackingAuthorizationStatus == .notDetermined else { requestConsentThenStart(); return }
+        let ask = { [weak self] in
+            ATTrackingManager.requestTrackingAuthorization { _ in
+                Task { @MainActor in self?.requestConsentThenStart() }
+            }
+        }
+        if UIApplication.shared.applicationState == .active { ask(); return }
+        var token: NSObjectProtocol?
+        token = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            if let token { NotificationCenter.default.removeObserver(token) }
+            ask()
+        }
+    }
+
     private func requestConsentThenStart() {
+        if ATTrackingManager.trackingAuthorizationStatus != .authorized { npa = true }
         #if canImport(UserMessagingPlatform)
         let consent = ConsentInformation.shared
         consent.requestConsentInfoUpdate(with: RequestParameters()) { [weak self] error in

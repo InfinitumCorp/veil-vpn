@@ -2,6 +2,40 @@
 
 Branch `feat/veil-vpn-12h-claude-build`. Newest first.
 
+## 3 December 2026
+
+- **Store launch rules (William, 3 Dec).**
+  - *In-app account deletion.* New `POST /v1/account/delete` (`control/core.js`, needs `{ confirm: true }`): erases every
+    session of the person (all devices when signed in with Cumulus ID, else this device's), live connections and tunnel
+    peers (removed on the nodes), minutes, ad counts, `net_day` tags, accrued payouts, wallet and hashed device. Queued
+    or paid payouts stay as bookkeeping. Settings has **Delete account and data** (two taps, no dialog) in the Android
+    app, the extensions and the demo (`Bridge.kt` `deleteAccount`, `extension/background.js`). Tests:
+    `test/account-delete.test.js` (anonymous, Cumulus ID, other people untouched) and `test/extension-cid.test.js`.
+  - *Public deletion URL for Play:* `site/account/delete.html` (text `store/account-delete-body.html`, generator in
+    `scripts/product-site.mjs`, sitemap and llms.txt). The privacy-policy hook in this session refuses to run the
+    generator, so the page, `privacy.html` and `privacy-body.html` were edited by hand; `test/copies.test.js` checks the
+    page text against its source.
+  - *Privacy policy:* section 07 now says Android and iPhone ads are Google AdMob (UMP consent, ATT on iPhone,
+    non-personalized without consent) and that Android counts opens and sessions with Amplitude; section 10 describes the
+    in-app deletion. It was wrong before ("no tracking ad networks").
+  - *`docs/play-data-safety.md`* matches the code (data types, shared or not, encryption, deletion, permissions).
+  - *iOS / macOS:* App Tracking Transparency before any ad request (`AdMob.swift`; declined means `npa=1`),
+    `NSUserTrackingUsageDescription`, and the app's `PrivacyInfo.xcprivacy` now declares tracking for AdMob, User ID,
+    Device ID, Advertising Data, coarse location and diagnostics. Not compiled here (no Xcode on Windows).
+  - *Android:* targetSdk 36, UMP before ads, six permissions only, `allowBackup=false`: checked by
+    `test/store-rules.test.js`.
+  - *Sign-in screen:* VEIL VPN has had no sign-in screen since William's 2026-11-13 direction, so there is no place for
+    "Continue with Google" / "Sign in with Apple" buttons yet; the app code keeps Cumulus ID sign-in
+    (`CidSignIn.kt`, `CID_ISSUER`). When a sign-in screen returns it must offer the four choices in the rules and show
+    only the providers `GET <issuer>/api/auth/providers` returns. The Cumulus ID server has no account-deletion
+    endpoint yet (infinitum-nexus `packages/cid`), so VEIL deletes its own data and the page tells people the
+    Cumulus ID account is deleted at Cumulus ID.
+  - *Open for William:* `ITSAppUsesNonExemptEncryption` is not set in `App-Info.plist` (a VPN with WireGuard needs an
+    export-compliance decision; not guessed). HRVST consent gate: HRVST collection needs a consent gate for **Play
+    (User Data policy), App Store 5.1.1/5.1.2** in the Android app, the iOS/macOS app and the extensions; the code is
+    unchanged and dormant until a sign-in and an `HRVST_URL` exist.
+- Android gate: `assembleDebug testDebugUnitTest lintDebug` BUILD SUCCESSFUL; `npm test` 93 (92 pass, 1 Linux-only skip).
+
 ## 2 December 2026
 
 - **HRVST check at HRVST `445eba5`.** `veil-vpn/hrvst-usage.js` and the Android copy are byte-identical to

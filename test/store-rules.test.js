@@ -1,0 +1,65 @@
+// Store launch rules that can be checked by machine (Google Play and the App Store). The longer answers
+// live in docs/play-data-safety.md; this keeps the code, the manifests and those answers from drifting.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, existsSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const read = (f) => readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n');
+
+test('android: targets API 35 or higher and does not change the application id', () => {
+  const g = read('android/app/build.gradle.kts');
+  assert.ok(Number(/targetSdk = (\d+)/.exec(g)[1]) >= 35);
+  assert.match(g, /applicationId = "com\.infinitum\.veilvpn"/);
+});
+
+test('android: declares only the permissions the app uses, and no backup of secrets', () => {
+  const m = read('android/app/src/main/AndroidManifest.xml');
+  const perms = [...m.matchAll(/<uses-permission android:name="([^"]+)"/g)].map((x) => x[1].replace('android.permission.', '')).sort();
+  assert.deepEqual(perms, ['ACCESS_NETWORK_STATE', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_SPECIAL_USE', 'INTERNET', 'POST_NOTIFICATIONS', 'RECEIVE_BOOT_COMPLETED']);
+  assert.match(m, /android:allowBackup="false"/);
+  assert.match(m, /android:dataExtractionRules=/);
+  assert.match(read('android/app/src/main/res/xml/network_security_config.xml'), /cleartextTrafficPermitted="false"/);
+});
+
+test('android: ads ask through Google UMP before the SDK starts', () => {
+  const ads = read('android/app/src/main/java/com/infinitum/veilvpn/Ads.kt');
+  assert.match(ads, /UserMessagingPlatform/);
+  assert.match(ads, /loadAndShowConsentFormIfRequired/);
+  assert.match(ads, /canRequestAds/);
+});
+
+test('play data safety answers exist and name the deletion page', () => {
+  const doc = read('docs/play-data-safety.md');
+  for (const need of ['Device or other IDs', 'AdMob', 'Amplitude', 'HRVST', 'Account deletion', 'https://infinitumveilvpn.app/account/delete']) assert.ok(doc.includes(need), need);
+  assert.ok(existsSync(path.join(root, 'site/account/delete.html')));
+});
+
+test('the public deletion page and the privacy policy describe the in-app control', () => {
+  const page = read('site/account/delete.html');
+  assert.match(page, /Delete account and data/);
+  assert.match(page, /rel="canonical" href="https:\/\/infinitumveilvpn\.app\/account\/delete"/);
+  assert.match(read('site/privacy.html'), /Delete account and data/);
+  assert.match(read('site/sitemap.xml'), /\/account\/delete/);
+});
+
+test('the Settings screen has the delete control, wired in every backend', () => {
+  assert.match(read('veil-vpn/index.html'), /id="delete-account"/);
+  const app = read('veil-vpn/app.js');
+  assert.match(app, /deleteAccount: \(\) => raw\('deleteAccount'\)/);
+  assert.match(read('android/app/src/main/java/com/infinitum/veilvpn/Bridge.kt'), /"deleteAccount" ->/);
+  assert.match(read('extension/background.js'), /deleteAccount: async/);
+});
+
+test('apple: privacy manifest, tracking prompt and encryption answer', () => {
+  const m = read('apps/apple/VeilVPN/PrivacyInfo.xcprivacy');
+  assert.match(m, /NSPrivacyTracking<\/key>\s*<true\/>/);
+  assert.match(m, /NSPrivacyAccessedAPICategoryUserDefaults/);
+  for (const type of ['UserID', 'DeviceID', 'AdvertisingData', 'ProductInteraction']) assert.ok(m.includes(`NSPrivacyCollectedDataType${type}<`), type);
+  // The tunnel extension tracks nothing.
+  assert.match(read('apps/apple/VeilTunnel/PrivacyInfo.xcprivacy'), /NSPrivacyTracking<\/key>\s*<false\/>/);
+  assert.match(read('apps/apple/Config/App-Info.plist'), /NSUserTrackingUsageDescription/);
+  assert.match(read('apps/apple/VeilVPN/AdMob.swift'), /ATTrackingManager\.requestTrackingAuthorization/);
+});

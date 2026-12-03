@@ -79,6 +79,18 @@ class Bridge(
             onPremium(false)
             JSONObject().put("signedIn", false).toString()
         }
+        // In-app account deletion: the server erases this person's VEIL data, then this device forgets it too.
+        "deleteAccount" -> {
+            if (Vpn.state != "off") {
+                VeilService.disconnect(ctx)
+                withTimeoutOrNull(5_000) { while (Vpn.state != "off") delay(100) }
+            }
+            api.call("POST", "/v1/account/delete", JSONObject().put("confirm", true))
+            CidSignIn.signOut(ctx)
+            prefs.edit().remove("pass").remove("pass_exp").apply()
+            onPremium(false)
+            JSONObject().put("ok", true).toString()
+        }
         "me" -> api.call("GET", "/v1/me").also { r -> AdPolicy.premiumFrom(r)?.let(onPremium) }.toString()
         "pool" -> api.call("GET", "/v1/pool").toString()
         "revenue" -> api.call("GET", "/v1/revenue").toString()

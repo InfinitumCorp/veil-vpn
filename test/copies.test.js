@@ -34,3 +34,8 @@ test('copies: site language files match veil-vpn/i18n (rebuild with node scripts
     .filter((f) => norm(path.join(site, f)) !== norm(path.join(root, 'veil-vpn/i18n', f)));
   assert.deepEqual(stale, []);
 });
+
+test('copies: the account-deletion page carries the text in store/account-delete-body.html', () => {
+  const body = norm(path.join(root, 'store/account-delete-body.html')).trim();
+  assert.ok(norm(path.join(root, 'site/account/delete.html')).includes(body), 'regenerate site/account/delete.html (scripts/product-site.mjs)');
+});

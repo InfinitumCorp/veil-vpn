@@ -51,6 +51,10 @@ test('extension: Sign in / Create a Cumulus ID, then sign out', async () => {
       return a === 'Bearer sid.key' ? Response.json({ ok: 1 }) : a === 'Bearer anon.key' ? Response.json({ ok: 'anon' }) : Response.json({ error: 'sign_in_required' }, { status: 401 });
     }
     if (u === 'https://ru-mirror.test/api/id/signout') return Response.json({ ok: true });
+    if (u === 'https://api.test/v1/account/delete') {
+      assert.deepEqual(JSON.parse(init.body), { confirm: true });
+      return Response.json({ ok: true, deleted: 1 });
+    }
     throw new Error(`unexpected ${u}`);
   };
 
@@ -95,5 +99,12 @@ test('extension: Sign in / Create a Cumulus ID, then sign out', async () => {
   assert.deepEqual(await handlers.hrvstToken(), { token: null });
   assert.ok(calls.includes('POST https://ru-mirror.test/api/id/signout'));
   assert.deepEqual(await handlers.me(), { ok: 'anon' });   // still usable after signing out
+
+  // Delete account and data: the server erases it, then this browser forgets the session and settings.
+  await handlers.setting({ key: 'tor', value: true });
+  assert.deepEqual(await handlers.deleteAccount(), { ok: true });
+  assert.ok(calls.includes('POST https://api.test/v1/account/delete'));
+  assert.equal(areas.local.has('session'), false); assert.equal(areas.local.has('settings'), false);
+  assert.equal((await handlers.account()).signedIn, false);
   rmSync(dir, { recursive: true, force: true });
 });

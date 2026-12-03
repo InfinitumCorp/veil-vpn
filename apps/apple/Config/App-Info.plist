@@ -26,6 +26,8 @@
 	<string>$(VEIL_ADMOB_BANNER_ID)</string>
 	<key>VEILAdmobInterstitialID</key>
 	<string>$(VEIL_ADMOB_INTERSTITIAL_ID)</string>
+	<key>NSUserTrackingUsageDescription</key>
+	<string>VEIL shows ads. Allowing this lets Google show ads that suit you. If you decline, you still see ads, just less personal ones, and VEIL works the same.</string>
 	<key>SKAdNetworkItems</key>
 	<array>
 		<dict>
