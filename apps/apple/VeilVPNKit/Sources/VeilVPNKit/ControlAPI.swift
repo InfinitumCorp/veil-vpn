@@ -510,6 +510,13 @@ public actor ControlClient {
         return try VeilDecoder.account(from: try await call(method: "POST", path: "/v1/wallet", body: body, auth: true))
     }
 
+    /// In-app account deletion: the server erases this person's VEIL data (every session of their Cumulus ID,
+    /// or this device's), and this client forgets its session.
+    public func deleteAccount() async throws {
+        _ = try await call(method: "POST", path: "/v1/account/delete", body: ["confirm": true], auth: true)
+        token = nil
+    }
+
     public func claim() async throws -> Int {
         let data = try await call(method: "POST", path: "/v1/claim", body: [:], auth: true)
         return JSONObj.int(try JSONObj.object(data), "queued")

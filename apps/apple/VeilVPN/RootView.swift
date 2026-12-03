@@ -505,6 +505,7 @@ struct SettingsScreen: View {
     @Bindable var model: VeilModel
     @Environment(\.openURL) private var openURL
     @State private var importing = false
+    @State private var confirmDelete = false
     @State private var exportFile: SetupFile?
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -544,6 +545,7 @@ struct SettingsScreen: View {
             row("Shadowsocks", detail: "Shadowsocks-2022. Off until you turn it on. Used from Other devices.", on: model.settings.shadowsocks) { Task { await model.toggle("shadowsocks") } }
             row("WebSocket on 443", detail: "VLESS and Shadowsocks over WebSocket and TLS, including behind a CDN. Off until you turn it on.", on: model.settings.ws) { Task { await model.toggle("ws") } }
             wallet
+            deleteAccountRow
             devices
             firm
             cantSee
@@ -586,6 +588,28 @@ struct SettingsScreen: View {
         .padding(.vertical, 13)
         .overlay(alignment: .top) { Hairline() }
         .onAppear { model.walletDraft = model.account?.wallet ?? "" }
+    }
+
+    private var deleteAccountRow: some View {
+        HStack(alignment: .center, spacing: 20) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Delete account and data").font(.veil(15))
+                Text("Erases your VEIL session, minutes, rewards and linked wallet. Your Cumulus ID is deleted at Cumulus ID.")
+                    .font(.veil(12)).foregroundStyle(VeilColor.muted)
+                Button("How deletion works") { openURL(VeilBrand.deleteAccountURL) }
+                    .font(.veil(12)).buttonStyle(.plain)
+            }
+            Spacer()
+            GhostButton(title: "Delete") { confirmDelete = true }
+        }
+        .padding(.vertical, 13)
+        .overlay(alignment: .top) { Hairline() }
+        .confirmationDialog("Delete your VEIL account and data?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Delete account and data", role: .destructive) { Task { await model.deleteAccount() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This erases your VEIL session, minutes, rewards and linked wallet on our servers and on this device. It cannot be undone.")
+        }
     }
 
     private var devices: some View {

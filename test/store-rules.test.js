@@ -63,3 +63,11 @@ test('apple: privacy manifest, tracking prompt and encryption answer', () => {
   assert.match(read('apps/apple/Config/App-Info.plist'), /NSUserTrackingUsageDescription/);
   assert.match(read('apps/apple/VeilVPN/AdMob.swift'), /ATTrackingManager\.requestTrackingAuthorization/);
 });
+
+test('apple: Settings has Delete account and data, wired to the server and the Keychain', () => {
+  assert.match(read('apps/apple/VeilVPN/RootView.swift'), /Delete account and data/);
+  assert.match(read('apps/apple/VeilVPN/VeilModel.swift'), /func deleteAccount\(\)/);
+  assert.match(read('apps/apple/VeilVPNKit/Sources/VeilVPNKit/ControlAPI.swift'), /\/v1\/account\/delete/);
+  assert.match(read('apps/apple/VeilVPN/KeychainStore.swift'), /SecItemDelete\(base\("session"\)/);
+  assert.match(read('apps/apple/VeilVPNKit/Sources/VeilVPNKit/Brand.swift'), /infinitumveilvpn\.app\/account\/delete/);
+});

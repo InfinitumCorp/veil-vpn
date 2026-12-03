@@ -34,7 +34,11 @@ Branch `feat/veil-vpn-12h-claude-build`. Newest first.
     export-compliance decision; not guessed). HRVST consent gate: HRVST collection needs a consent gate for **Play
     (User Data policy), App Store 5.1.1/5.1.2** in the Android app, the iOS/macOS app and the extensions; the code is
     unchanged and dormant until a sign-in and an `HRVST_URL` exist.
-- Android gate: `assembleDebug testDebugUnitTest lintDebug` BUILD SUCCESSFUL; `npm test` 93 (92 pass, 1 Linux-only skip).
+- **iOS / macOS delete control:** Settings, **Delete account and data** (confirmation dialog, then
+  `ControlClient.deleteAccount()`, which forgets the session; `VeilModel.deleteAccount()` also clears the Keychain session
+  and Cumulus ID token and the wallet) with a link to the public deletion page. `KeychainStore.setSessionToken(nil)` now
+  deletes. Swift test added (`testDeleteAccountAsksTheServerThenForgetsTheSession`); not compiled here.
+- Android gate: `assembleDebug testDebugUnitTest lintDebug` BUILD SUCCESSFUL; `npm test` 94 (93 pass, 1 Linux-only skip).
 
 ## 2 December 2026
 

@@ -74,7 +74,11 @@ enum KeychainStore {
 
     static func sessionToken() -> String? { string(account: "session") }
     static func setSessionToken(_ token: String?) {
-        if let token { set(token, account: "session") }
+        if let token { set(token, account: "session"); return }
+        SecItemDelete(base("session") as CFDictionary)
+        lock.lock()
+        memory["session"] = nil
+        lock.unlock()
     }
 
     /// The person's Cumulus ID access token (HRVST usage collection needs it). Set at Cumulus ID sign-in,

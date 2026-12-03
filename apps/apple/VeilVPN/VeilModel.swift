@@ -286,6 +286,22 @@ final class VeilModel {
         }
     }
 
+    /// Settings, Delete account and data (App Store 5.1.1(v)): the server erases this person's VEIL data, then
+    /// this device forgets the session, the Cumulus ID token and the linked wallet.
+    func deleteAccount() async {
+        do {
+            if link.state != .off { await togglePower() }
+            try await client.deleteAccount()
+            KeychainStore.setSessionToken(nil)
+            KeychainStore.setCumulusToken(nil)
+            account = nil
+            walletDraft = ""
+            show("Your VEIL account and data were deleted")
+        } catch {
+            show(Self.message(error))
+        }
+    }
+
     func claim() async {
         do {
             let queued = try await client.claim()

@@ -283,6 +283,24 @@ final class ControlAndCumulusTests: XCTestCase {
         }
     }
 
+    func testDeleteAccountAsksTheServerThenForgetsTheSession() async throws {
+        let requests = Box<[HTTPRequest]>([])
+        let transport = ScriptedTransport { request in
+            requests.value.append(request)
+            if request.url.path.hasSuffix("/v1/session") { return HTTPResponse(status: 200, body: Data("{\"token\":\"a.b\"}".utf8)) }
+            return HTTPResponse(status: 200, body: Data("{\"ok\":true,\"deleted\":1}".utf8))
+        }
+        let client = ControlClient(baseURL: VeilBrand.controlURL, transport: transport, device: DeviceIdentity(id: "device-id-1234567890", platform: "ios", integrity: ""))
+        try await client.deleteAccount()
+        let delete = try XCTUnwrap(requests.value.last)
+        XCTAssertTrue(delete.url.path.hasSuffix("/v1/account/delete"))
+        XCTAssertEqual(delete.method, "POST")
+        XCTAssertTrue(String(decoding: delete.body ?? Data(), as: UTF8.self).contains("\"confirm\":true"))
+        let token = await client.currentToken()
+        XCTAssertNil(token)
+        XCTAssertEqual(VeilBrand.deleteAccountURL.absoluteString, "https://infinitumveilvpn.app/account/delete")
+    }
+
     func testCumulusPKCERejectsAMismatchedState() throws {
         let began = CumulusID.begin(redirect: "veilvpn://cumulus-id")
         XCTAssertEqual(began.authorize.host, "mail.cumuluscloud.app")
