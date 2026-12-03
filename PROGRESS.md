@@ -2,6 +2,20 @@
 
 Branch `feat/veil-vpn-12h-claude-build`. Newest first.
 
+## 3 December 2026 (12-hour session, round check at 25be3f3, 09:xx MSK)
+
+- **Gate, clean:** `npm test`: 96 tests, 95 pass, 1 skipped (Linux-only Xray smoke test), 0 fail. Android
+  `cd android && ./gradlew --no-daemon assembleDebug testDebugUnitTest lintDebug`: BUILD SUCCESSFUL (exit 0).
+- **CI on the branch (draft PR, not merged):** latest `CI` run succeeded; latest `Apple` run succeeded on 25be3f3's
+  predecessor and was re-running for the newest push when this check ran.
+- **Store rules:** Cognito is absent from tracked code (guard test passes). Account deletion, PrivacyInfo.xcprivacy and
+  the Play data-safety doc are in place. No code gap found this round.
+- **Open items are unchanged** and sit in `_WILLIAM-6H-QUEUE.md`: HRVST consent gate for store builds (STORE-LAUNCH-RULES
+  section 5), production AdMob units, `ITSAppUsesNonExemptEncryption`, the Cumulus ID `provider=google|apple` hint and the
+  ID-server redeploy, and the sign-in screen copy (a UI change, so it waits for William's OK).
+- **Device:** not re-installed this round. The phone's installed debug build has a different debug key from this branch;
+  `adb install -r` is refused and uninstalling would wipe app data.
+
 ## 3 December 2026 (12-hour session, round check at 8173575, 08:24 MSK)
 
 - **Android gate, clean:** `cd android && ./gradlew --no-daemon clean assembleDebug testDebugUnitTest lintDebug`
