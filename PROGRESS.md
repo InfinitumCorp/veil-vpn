@@ -2,6 +2,24 @@
 
 Branch `feat/veil-vpn-12h-claude-build`. Newest first.
 
+## 3 December 2026 (12-hour session, store-rules and HRVST recheck, 05:20 MSK)
+
+- **Android gate, clean:** `cd android && ./gradlew --no-daemon clean assembleDebug testDebugUnitTest lintDebug`
+  BUILD SUCCESSFUL in 4m 24s (`veilxray.aar` built by `preBuild`). `npm test`: 96 tests, 95 pass, 1 skipped
+  (Linux-only Xray smoke test), 0 fail.
+- **Device 14840705AJ005129:** the installed `com.infinitum.veilvpn.debug` (29 Nov build) relaunched, pid live,
+  `logcat -d` shows 0 `FATAL EXCEPTION`. The new debug APK is still not installed: its debug key differs
+  (INSTALL_FAILED_UPDATE_INCOMPATIBLE), so the uninstall choice stays in `_WILLIAM-6H-QUEUE.md`.
+- **Section 0 (Cognito):** `git grep -i cognito` finds only `PROGRESS.md` and the guard test
+  `test/store-rules.test.js`. Nothing to remove.
+- **HRVST:** `veil-vpn/hrvst-usage.js` and the Android copy are byte-identical (CRLF aside) to HRVST's
+  `src/collector/hrvst-usage.js` at HRVST `d3ddeb9`. `hrvst.js` calls `init` with app id `veil-vpn`; the
+  collector's own `enable()` runs from `init` when a Cumulus ID token exists (POST /v1/usage/consents), with no UI.
+  No opt-in switch and no product-level off switch were added. `HRVST_URL` is empty, so nothing is sent.
+- **Still open, not in this repo:** the Cumulus ID `provider=google|apple` hint and the account-deletion
+  endpoint (infinitum-nexus `packages/cid`); the sign-in screen VEIL no longer has; the HRVST consent gate
+  for store builds (STORE-LAUNCH-RULES §5, queued for William); `ITSAppUsesNonExemptEncryption`.
+
 ## 3 December 2026 (12-hour session, clean gate round, 04:55 MSK)
 
 - **Gate on a clean build.** `android`: `./gradlew --no-daemon clean assembleDebug testDebugUnitTest lintDebug`
