@@ -4,6 +4,15 @@ Branch `feat/veil-vpn-12h-claude-build`. Newest first.
 
 ## 3 December 2026
 
+- **CI runs the Android lint gate.** The Android job in `.github/workflows/ci.yml` now runs
+  `gradle --no-daemon assembleDebug testDebugUnitTest lintDebug`, the same set as the local gate. A test in
+  `test/store-rules.test.js` fails if the lint step is removed. Local gate: `gradlew assembleDebug testDebugUnitTest
+  lintDebug` BUILD SUCCESSFUL. HRVST collector copies (`veil-vpn/hrvst-usage.js`, the Android web copy) match HRVST
+  `cccd6f1` `src/collector/hrvst-usage.js` byte for byte.
+- **Device install not repeated.** Device 14840705AJ005129 keeps `com.infinitum.veilvpn.debug` (versionCode 1, installed
+  2026-11-29). `adb install -r` of this worktree's debug APK is refused (different debug signing key). Not uninstalled
+  here because that wipes the app's data on the phone; crash buffer checked, no new FATAL EXCEPTION.
+
 - **Apple team set.** `apps/apple/Config/Shared.xcconfig` now has `DEVELOPMENT_TEAM = WBD4HHG5RP` (Infinitum Corporation, enrolled
   2026-12-03; Team ID is not secret). Signing certificates and provisioning stay with William. `npm test` 94 (93 pass, 1 Linux-only skip);
   Android `assembleDebug testDebugUnitTest lintDebug` pass. No Cognito code remains (checked with `git grep`).

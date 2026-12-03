@@ -74,9 +74,9 @@ jobs:
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/28.2.13676358
         run: bash scripts/build-xray-aar.sh
-      - name: Debug APK and unit tests
+      - name: Debug APK, unit tests and lint
         working-directory: android
-        run: gradle --no-daemon assembleDebug testDebugUnitTest
+        run: gradle --no-daemon assembleDebug testDebugUnitTest lintDebug
       - uses: actions/upload-artifact@v4
         if: always()
         with:

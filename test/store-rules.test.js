@@ -86,3 +86,9 @@ test('amazon cognito is not offered anywhere: no sign-in path, setting or depend
   }
   assert.deepEqual(offenders, []);
 });
+
+test('ci: the Android job runs debug build, unit tests and lint, as the Android gate does', () => {
+  const ci = readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8');
+  const androidJob = ci.slice(ci.indexOf('\n  android:'));
+  assert.match(androidJob, /gradle --no-daemon assembleDebug testDebugUnitTest lintDebug/);
+});
