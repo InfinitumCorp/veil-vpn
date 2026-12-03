@@ -170,6 +170,8 @@ Branch `feat/veil-vpn-12h-claude-build`. Newest first.
 
 - Round check 2026-12-03 (session 15): `npm test` 94 (93 pass, 1 Linux-only skip); Android `assembleDebug testDebugUnitTest lintDebug` pass (targetSdk 36). Store launch rules already built in; no new gaps beyond the Open list.
 
+- Round check 2026-12-03 (session 16): added a test proving Amazon Cognito is absent from every tracked file (sign-in paths, COGNITO_* settings, Amplify deps). `npm test` 95 (94 pass, 1 Linux-only skip); Android `assembleDebug testDebugUnitTest lintDebug` pass.
+
 ## Open
 
 - HRVST host for production builds (`HRVST_URL`) and `HRVST_USAGE_ORIGINS` on the HRVST server.

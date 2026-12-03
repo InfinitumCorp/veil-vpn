@@ -71,3 +71,18 @@ test('apple: Settings has Delete account and data, wired to the server and the K
   assert.match(read('apps/apple/VeilVPN/KeychainStore.swift'), /SecItemDelete\(base\("session"\)/);
   assert.match(read('apps/apple/VeilVPNKit/Sources/VeilVPNKit/Brand.swift'), /infinitumveilvpn\.app\/account\/delete/);
 });
+
+test('amazon cognito is not offered anywhere: no sign-in path, setting or dependency', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const files = execFileSync('git', ['ls-files'], { cwd: root, encoding: 'utf8' }).split('\n').filter(Boolean);
+  const offenders = [];
+  for (const f of files) {
+    if (f === 'PROGRESS.md' || f === 'test/store-rules.test.js') continue;
+    if (/\.(png|jpg|jpeg|gif|ico|webp|aar|jar|woff2?|zip|keystore)$/i.test(f)) continue;
+    const p = path.join(root, f);
+    if (!existsSync(p)) continue;
+    const text = readFileSync(p, 'utf8');
+    if (/cognito|aws-amplify|COGNITO_/i.test(text)) offenders.push(f);
+  }
+  assert.deepEqual(offenders, []);
+});
