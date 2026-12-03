@@ -2,6 +2,22 @@
 
 Branch `feat/veil-vpn-12h-claude-build`. Newest first.
 
+## 3 December 2026 (12-hour session, round check at edd68ed, 10:11 MSK)
+
+- **Gate, clean on edd68ed:** `cd android && ./gradlew --no-daemon clean assembleDebug testDebugUnitTest lintDebug`
+  BUILD SUCCESSFUL in 4m 31s (exit 0; `veilxray.aar` built by `preBuild`). `npm test`: 96 tests, 95 pass,
+  1 skipped (Linux-only Xray smoke test), 0 fail.
+- **Device 14840705AJ005129:** `com.infinitum.veilvpn.debug` is running (pid 31431); `logcat -b crash` has 0
+  `FATAL EXCEPTION`. The new debug APK is still not installed (debug key differs; uninstall wipes data), queued for William.
+- **Store rules, code-checked:** Android `targetSdk = 36`, `compileSdk = 36` (meets the API 35 floor). iOS has
+  `PrivacyInfo.xcprivacy` for both the app (`VeilVPN`) and the tunnel (`VeilTunnel`). Cognito: none in tracked code.
+- **Open, needs William (not a code gap):** `ITSAppUsesNonExemptEncryption` is absent from `apps/apple/Config/App-Info.plist`
+  and `Tunnel-Info.plist`. Setting it is an export-compliance classification (VPN traffic is generally non-exempt), so it
+  waits for his answer; without it App Store Connect asks on every upload. Queued in `_WILLIAM-6H-QUEUE.md`.
+- **Still open, unchanged:** HRVST consent gate (STORE-LAUNCH-RULES section 5), production AdMob IDs (TEST IDs stay),
+  the Cumulus ID `provider=google|apple` hint and ID-server redeploy (infinitum-nexus), the "Coming soon" FIRM tiles
+  (UI, waits for William), and the debug-key reinstall on the test phone.
+
 ## 3 December 2026 (12-hour session, round check at 7c627e9, ship-in-48h round)
 
 - **Android gate, clean:** `cd android && ./gradlew --no-daemon clean assembleDebug testDebugUnitTest lintDebug`
