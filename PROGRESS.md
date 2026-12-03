@@ -2,6 +2,18 @@
 
 Branch `feat/veil-vpn-12h-claude-build`. Newest first.
 
+## 3 December 2026 (12-hour session, round check at 8173575, 08:24 MSK)
+
+- **Android gate, clean:** `cd android && ./gradlew --no-daemon clean assembleDebug testDebugUnitTest lintDebug`
+  BUILD SUCCESSFUL in 3m 22s (exit 0; `veilxray.aar` built by `preBuild`). `npm test`: 96 tests, 95 pass,
+  1 skipped (Linux-only Xray smoke test), 0 fail.
+- **CI on the branch:** `.github/workflows/ci.yml` runs on pull requests and pushes to `main` only, so the branch had
+  no run. A draft PR into `main` (not merged) is opened so CI runs on this branch.
+- **Cognito, HRVST, AdMob:** unchanged from the round below. `git grep -i cognito` finds only docs and the guard test.
+  `HRVST_URL` stays empty; the TEST AdMob IDs stay in place.
+- **No new code gap found.** Open items are unchanged and need William, infinitum-nexus, or a production credential
+  (see the Open list and `_WILLIAM-6H-QUEUE.md`).
+
 ## 3 December 2026 (12-hour session, round check at c685893, 08:13 MSK)
 
 - **Gate, clean:** `npm test`: 96 tests, 95 pass, 1 skipped (Linux-only Xray smoke test), 0 fail. Android
