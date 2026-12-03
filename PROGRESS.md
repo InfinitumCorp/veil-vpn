@@ -11,6 +11,10 @@ Branch `feat/veil-vpn-12h-claude-build`. Newest first.
   no run. A draft PR into `main` (not merged) is opened so CI runs on this branch.
 - **Cognito, HRVST, AdMob:** unchanged from the round below. `git grep -i cognito` finds only docs and the guard test.
   `HRVST_URL` stays empty; the TEST AdMob IDs stay in place.
+- **Apple CI fix:** the draft PR's `Apple` run failed on two stale HRVST tests (`testNothingIsSentWithoutACumulusToken`,
+  `testQueueHoldsAtMostOneHundred`). Since 4c2dc6d, `trackVeil` records nothing while signed out (privacy policy section 04),
+  but the tests still expected queued events. The first test now expects 0 waiting; the cap test calls `track` directly so it
+  still exercises the 100-event cap. Swift is not installed on this PC, so CI is the check.
 - **No new code gap found.** Open items are unchanged and need William, infinitum-nexus, or a production credential
   (see the Open list and `_WILLIAM-6H-QUEUE.md`).
 

@@ -455,7 +455,8 @@ final class HRVSTUsageTests: XCTestCase {
         await usage.flush()
         let waiting = await usage.waiting
         XCTAssertEqual(calls.value, 0)
-        XCTAssertEqual(waiting, 1)
+        // Signed out, nothing is recorded at all (privacy policy section 04), so nothing waits for a later sign-in.
+        XCTAssertEqual(waiting, 0)
     }
 
     func testRecordThenEventsWithBearerToken() async {
@@ -500,7 +501,7 @@ final class HRVSTUsageTests: XCTestCase {
     func testQueueHoldsAtMostOneHundred() async {
         let transport = ScriptedTransport { _ in HTTPResponse(status: 200, body: Data()) }
         let usage = HRVSTUsage(app: "veil-vpn", endpoint: URL(string: "https://hrvst.example/v1/usage")!, transport: transport, token: { nil })
-        for _ in 0..<130 { await usage.trackVeil("pass_unlocked") }
+        for _ in 0..<130 { await usage.track("pass_unlocked") }
         let waiting = await usage.waiting
         XCTAssertEqual(waiting, 100)
         await usage.clear()
