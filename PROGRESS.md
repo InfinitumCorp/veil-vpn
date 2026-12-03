@@ -2,6 +2,24 @@
 
 Branch `feat/veil-vpn-12h-claude-build`. Newest first.
 
+## 3 December 2026 (12-hour round check, 04:30 MSK)
+
+- **Baseline on this worktree (clean at start, `dc3f5de`).** `npm test`: 96 tests, 95 pass, 1 skipped (Linux-only Xray
+  smoke test). Android gate `gradlew assembleDebug testDebugUnitTest lintDebug`: BUILD SUCCESSFUL. Device
+  14840705AJ005129 is attached (`adb devices`: `device`); the installed debug build keeps its old signing key, so it was
+  not reinstalled here (see the entry below).
+- **Section 0 (Cognito) verified.** `git grep -i cognito` finds only this file and `test/store-rules.test.js`, whose test
+  fails if Cognito is offered in code, settings or dependencies. Nothing to remove in this worktree.
+- **Already in place, checked:** Google TEST AdMob IDs in `android/app/build.gradle.kts` and `AdPolicyTest.kt`, iOS TEST
+  IDs in `Config/Shared.xcconfig` and `AdMobPolicy.swift`; HRVST collector (`hrvst-usage.js`) copied unchanged and
+  wired through `hrvst.js` and `VeilUsage.swift` with its allowlist; `veilxray.aar` built by a Gradle task
+  (`android/app/build.gradle.kts`), `scripts/build-xray-aar.{ps1,sh}` and the CI step.
+- **Open, not changed here:** (1) Google and Apple buttons inside Cumulus ID need the `provider` hint in infinitum-nexus
+  `packages/cid`, a different repo; VEIL still has no sign-in screen. (2) Account deletion on the Cumulus ID server needs
+  an endpoint in infinitum-nexus. (3) HRVST consent gate for Play and App Store builds (STORE-LAUNCH-RULES §5), still
+  dormant. (4) `ITSAppUsesNonExemptEncryption` is William's export decision. All four are in
+  `C:\Users\1\Documents\GitHub\_WILLIAM-6H-QUEUE.md`.
+
 ## 3 December 2026
 
 - **CI runs the Android lint gate.** The Android job in `.github/workflows/ci.yml` now runs
