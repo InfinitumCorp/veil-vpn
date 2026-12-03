@@ -2,6 +2,24 @@
 
 Branch `feat/veil-vpn-12h-claude-build`. Newest first.
 
+## 3 December 2026 (12-hour session, round check after 182a907, 09:50 MSK)
+
+- **Gate, clean:** `npm test`: 96 tests, 95 pass, 1 skipped (Linux-only Xray smoke test), 0 fail. Android
+  `cd android && ./gradlew --no-daemon assembleDebug testDebugUnitTest lintDebug`: BUILD SUCCESSFUL (exit 0).
+  `veilxray.aar` comes from `preBuild` (`scripts/build-xray-aar.*`), so a clean checkout needs no hand copy.
+- **CI on the branch:** `CI` and `Apple` succeeded on 182a907 (draft PR #38, not merged).
+- **Security pass (read-only check):** `npm audit` reports 0 vulnerabilities for `deploy/api` and `deploy/site`; the root
+  has no third-party packages. Every control route other than health, server list, cid info, ads, pool and epochs requires
+  a bearer session; rate limits cover session creation, pass, connect and ad events.
+- **Change:** `.github/workflows/auto-deploy.yml` no longer has a 30-minute cron. A scheduled job spent Actions minutes on
+  every check and could ship to production without a person choosing the moment. It is now "Run workflow" only, the same
+  deploy gate, and its gate job uses `vars.CI_RUNNER || 'ubuntu-latest'`. The deploy job stays on GitHub-hosted runners because
+  it holds production Cloudflare secrets.
+- **Open, unchanged (need William or another repo):** HRVST consent gate for store builds (STORE-LAUNCH-RULES §5),
+  production AdMob IDs, `ITSAppUsesNonExemptEncryption`, the Cumulus ID `provider=google|apple` hint (infinitum-nexus), and
+  the "Coming soon" FIRM Wallet tiles (`veil-vpn/firm-suite.js`, `apps/apple/VeilVPN/RootView.swift`). Those tiles are a
+  product-state label, so removing them is a UI change that waits for William.
+
 ## 3 December 2026 (12-hour session, round check at 25be3f3, 09:xx MSK)
 
 - **Gate, clean:** `npm test`: 96 tests, 95 pass, 1 skipped (Linux-only Xray smoke test), 0 fail. Android
