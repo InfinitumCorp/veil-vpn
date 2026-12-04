@@ -224,7 +224,8 @@ test('scheduled purge deletes network tags older than 3 days', async () => {
 });
 
 test('lists the bundled servers when NODES is not set', async () => {
-  const w = makeWorker(() => ({ db, close: async () => {} }));
+  // The bundled nodes are real servers: never probe them from a test. Unreachable here, still listed.
+  const w = makeWorker(() => ({ db, close: async () => {} }), { fetchFn: async () => { throw new TypeError('fetch failed'); } });
   const k = 'test-secret-'.padEnd(32, 'x');
   const r = await w.fetch(new Request('https://api.test/v1/servers'), { TOKEN_SECRET: k, AGENT_SECRET: k, ADMIN_KEY: k }, {});
   const { servers } = await r.json();
@@ -236,7 +237,13 @@ test('lists the bundled servers when NODES is not set', async () => {
 test('production: sessions need no sign-in by default; with CID_REQUIRED=1 they need a Cumulus ID, and one CID is one account across devices (Postgres)', async () => {
   const people = { 'carol-laptop-0123456789abcdef': 'cid_carol', 'carol-phone-0123456789abcdef0': 'cid_carol' };
   const asked = [];
+  const billed = [];
   const fetchFn = async (url, init = {}) => {
+    // The Cumulus billing hub (VEIL Premium check): answered here, so the test never calls the real one.
+    if (String(url).endsWith('/api/billing/me')) {
+      billed.push(init.headers?.authorization);
+      return new Response(JSON.stringify({ products: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
     if (!String(url).startsWith('https://ru-id.example/api/id/')) return fetch(url, init);   // node agent
     asked.push(String(url));
     const cid = people[/^Bearer (.+)$/.exec(init.headers?.authorization || '')?.[1]];
@@ -269,6 +276,8 @@ test('production: sessions need no sign-in by default; with CID_REQUIRED=1 they 
   const rows = await db.all('SELECT account FROM sessions WHERE account IS NOT NULL');
   assert.equal(new Set(rows.map((r) => r.account)).size, 1);
   assert.ok(!JSON.stringify(rows).includes('cid_carol'));
+  // Premium is asked of the billing hub once per sign-in, with that person's own CID token.
+  assert.deepEqual(billed, ['Bearer carol-laptop-0123456789abcdef', 'Bearer carol-phone-0123456789abcdef0']);
 });
 
 test('start-up ad pass: connect needs a pass, earned only after the ad has run, tied to its session', async () => {

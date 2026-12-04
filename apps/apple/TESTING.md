@@ -64,3 +64,18 @@ WireGuard is the default, matching Android. IKEv2 uses Apple's built-in client. 
 - **Cumulus://ID.** The Android app does not sign the VPN session in with Cumulus://ID. The session is still the anonymous `POST /v1/session` token. The same PKCE flow as the website is implemented and tested in `VeilVPNKit` and is not a button on these screens. The FIRM Wallet block is the early-access state the Android WebView shows.
 - **VLESS and Shadowsocks** are set-ups for other apps, as on Android. This app does not tunnel them.
 - **Rewards while the phone is locked** depend on the tunnel extension's heartbeat. That runs only after a signed tunnel is up.
+
+## AdMob (iOS)
+
+The iOS app links Google Mobile Ads (`swift-package-manager-google-mobile-ads`, 12.x) and Google's User
+Messaging Platform (3.x) through Swift Package Manager, for iOS only (the macOS build does not link
+them and shows no AdMob ad). `VeilVPN/AdMob.swift` shows a 320x50 banner under the Sponsored line on
+Connect and an interstitial after the person turns VEIL off (not in the first two minutes, at most once
+every 30 minutes). VEIL Premium members get neither. The rules are `AdMobPolicy` in `VeilVPNKit`,
+covered by the package tests.
+
+`Config/Shared.xcconfig` sets Google's official **TEST** IDs for iOS (app `ca-app-pub-3940256099942544~1458002511`,
+banner `.../2934735716`, interstitial `.../4411468910`). They serve test ads only. Replace
+`VEIL_ADMOB_APP_ID`, `VEIL_ADMOB_BANNER_ID` and `VEIL_ADMOB_INTERSTITIAL_ID` with VEIL VPN's own AdMob
+app and units before a store build (never another product's units); `VEIL_ADMOB_INTERSTITIAL_ID = none`
+turns the interstitial off. UI tests (`-veil-ui-test`) never start the ad SDK.

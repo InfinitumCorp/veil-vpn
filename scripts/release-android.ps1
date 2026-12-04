@@ -2,7 +2,7 @@
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\release-android.ps1 `
 #     -VersionCode 6 -VersionName 0.1.5 `
-#     -AdmobAppId 'ca-app-pub-...~...' -AdmobBannerId 'ca-app-pub-.../...' -Publish
+#     -AdmobAppId 'ca-app-pub-...~...' -AdmobBannerId 'ca-app-pub-.../...' [-AdmobInterstitialId 'ca-app-pub-.../...'] -Publish
 #
 # Signing key: android/keystore/veil-upload.jks, alias veil-upload (override with VEIL_KEYSTORE / VEIL_KEY_ALIAS).
 # Password: VEIL_KEYSTORE_PASSWORD (and VEIL_KEY_PASSWORD, same value for a PKCS12 key) if set, else read from
@@ -16,6 +16,8 @@ param(
   [Parameter(Mandatory)][string]$VersionName,
   [string]$AdmobAppId,
   [string]$AdmobBannerId,
+  # Optional: without it the release app shows the banner only, no interstitial.
+  [string]$AdmobInterstitialId,
   [string]$ControlUrl = 'https://api.infinitumveilvpn.app',
   [switch]$AllowTestAds,
   [switch]$Publish
@@ -28,6 +30,7 @@ if ($Publish -and $AllowTestAds) { throw '-Publish needs Infinitum''s own AdMob 
 if (-not $AllowTestAds -and (-not $AdmobAppId -or -not $AdmobBannerId)) { throw 'Pass -AdmobAppId and -AdmobBannerId (VEIL VPN''s own AdMob app), or -AllowTestAds for a dry run' }
 if ($AdmobAppId -and $AdmobAppId -notmatch '^ca-app-pub-\d{16}~\d{10}$') { throw 'AdmobAppId looks wrong (ca-app-pub-<16 digits>~<10 digits>)' }
 if ($AdmobBannerId -and $AdmobBannerId -notmatch '^ca-app-pub-\d{16}/\d{10}$') { throw 'AdmobBannerId looks wrong (ca-app-pub-<16 digits>/<10 digits>)' }
+if ($AdmobInterstitialId -and $AdmobInterstitialId -notmatch '^ca-app-pub-\d{16}/\d{10}$') { throw 'AdmobInterstitialId looks wrong (ca-app-pub-<16 digits>/<10 digits>)' }
 
 # ---- toolchain
 if (-not $env:JAVA_HOME) {
@@ -70,6 +73,7 @@ try { node scripts/build.mjs; if ($LASTEXITCODE) { throw 'npm run build failed' 
 if (-not (Test-Path (Join-Path $android 'app/libs/veilxray.aar'))) { & (Join-Path $PSScriptRoot 'build-xray-aar.ps1') }
 $props = @("-PveilVersionCode=$VersionCode", "-PveilVersionName=$VersionName", "-PveilControlUrl=$ControlUrl")
 if ($AllowTestAds) { $props += '-PveilAllowTestAds=true' } else { $props += "-PveilAdmobAppId=$AdmobAppId", "-PveilAdmobBannerId=$AdmobBannerId" }
+if ($AdmobInterstitialId -and -not $AllowTestAds) { $props += "-PveilAdmobInterstitialId=$AdmobInterstitialId" }
 Push-Location $android
 try {
   & $gradle --console=plain -q clean assembleRelease bundleRelease @props

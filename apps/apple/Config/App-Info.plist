@@ -20,6 +20,21 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>GADApplicationIdentifier</key>
+	<string>$(VEIL_ADMOB_APP_ID)</string>
+	<key>VEILAdmobBannerID</key>
+	<string>$(VEIL_ADMOB_BANNER_ID)</string>
+	<key>VEILAdmobInterstitialID</key>
+	<string>$(VEIL_ADMOB_INTERSTITIAL_ID)</string>
+	<key>NSUserTrackingUsageDescription</key>
+	<string>VEIL shows ads. Allowing this lets Google show ads that suit you. If you decline, you still see ads, just less personal ones, and VEIL works the same.</string>
+	<key>SKAdNetworkItems</key>
+	<array>
+		<dict>
+			<key>SKAdNetworkIdentifier</key>
+			<string>cstr6suwn9.skadnetwork</string>
+		</dict>
+	</array>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.utilities</string>
 	<key>LSMinimumSystemVersion</key>
@@ -46,6 +61,8 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>VEILHRVSTURL</key>
+	<string>$(VEIL_HRVST_URL)</string>
 	<key>VEILControlURL</key>
 	<string>$(VEIL_CONTROL_URL)</string>
 </dict>

@@ -1,5 +1,14 @@
 // https://api.infinitumveilvpn.app — the colon-slash is written so xcconfig does not treat // as a comment.
 VEIL_CONTROL_URL = https:/$()/api.infinitumveilvpn.app
+// AdMob (iOS). Google's official TEST IDs: they serve test ads only. Replace with VEIL VPN's own AdMob
+// app and units (never another product's) for a store build. VEIL_ADMOB_INTERSTITIAL_ID = none turns
+// the interstitial off. The ad unit IDs contain no "//", so they need no escaping here.
+VEIL_ADMOB_APP_ID = ca-app-pub-3940256099942544~1458002511
+VEIL_ADMOB_BANNER_ID = ca-app-pub-3940256099942544/2934735716
+VEIL_ADMOB_INTERSTITIAL_ID = ca-app-pub-3940256099942544/4411468910
+// HRVST usage collection (Infinitum user file). The HRVST server's https origin, written like
+// VEIL_CONTROL_URL (https:/$()/host). Empty: nothing is collected. No host is invented here.
+VEIL_HRVST_URL =
 PRODUCT_NAME = $(TARGET_NAME)
 SWIFT_VERSION = 5.0
 IPHONEOS_DEPLOYMENT_TARGET = 17.0
@@ -15,7 +24,7 @@ ONLY_ACTIVE_ARCH = YES
 CURRENT_PROJECT_VERSION = 1
 MARKETING_VERSION = 0.1.0
 CODE_SIGN_STYLE = Automatic
-DEVELOPMENT_TEAM =
+DEVELOPMENT_TEAM = WBD4HHG5RP
 ENABLE_USER_SCRIPT_SANDBOXING = NO
 CLANG_ENABLE_MODULES = YES
 SWIFT_EMIT_LOC_STRINGS = YES

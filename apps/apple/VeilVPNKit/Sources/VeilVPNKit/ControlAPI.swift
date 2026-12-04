@@ -114,6 +114,8 @@ public struct AccountSnapshot: Equatable, Sendable {
     public var lifetime: Double
     public var wallet: String?
     public var hold: String?
+    /// VEIL Premium (no ads), as the control server reports it.
+    public var premium: Bool = false
 }
 
 public struct PoolSnapshot: Equatable, Sendable {
@@ -273,7 +275,8 @@ public enum VeilDecoder {
             claimable: JSONObj.double(obj, "claimable"),
             lifetime: JSONObj.double(obj, "lifetime"),
             wallet: JSONObj.string(obj, "wallet"),
-            hold: JSONObj.string(obj, "hold")
+            hold: JSONObj.string(obj, "hold"),
+            premium: JSONObj.bool(obj, "premium")
         )
     }
 
@@ -305,8 +308,10 @@ public enum VeilDecoder {
         )
     }
 
+    /// Throws `premium_no_ads` for a VEIL Premium member: the server sends `{ "premium": true }` instead of an ad.
     public static func ad(from data: Data) throws -> SponsorAd {
         let obj = try JSONObj.object(data)
+        if JSONObj.bool(obj, "premium") { throw VeilAPIError("premium_no_ads") }
         guard let id = JSONObj.string(obj, "id") else { throw VeilAPIError("bad_response") }
         return SponsorAd(id: id, mark: JSONObj.string(obj, "mark") ?? "", title: JSONObj.string(obj, "title") ?? "", body: JSONObj.string(obj, "body") ?? "", url: JSONObj.string(obj, "url"))
     }
@@ -503,6 +508,13 @@ public actor ControlClient {
     public func wallet(_ address: String?) async throws -> AccountSnapshot {
         let body: [String: Any] = ["address": address.map { $0 as Any } ?? NSNull()]
         return try VeilDecoder.account(from: try await call(method: "POST", path: "/v1/wallet", body: body, auth: true))
+    }
+
+    /// In-app account deletion: the server erases this person's VEIL data (every session of their Cumulus ID,
+    /// or this device's), and this client forgets its session.
+    public func deleteAccount() async throws {
+        _ = try await call(method: "POST", path: "/v1/account/delete", body: ["confirm": true], auth: true)
+        token = nil
     }
 
     public func claim() async throws -> Int {

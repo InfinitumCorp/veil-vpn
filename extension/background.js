@@ -267,8 +267,32 @@ export const handlers = {   // exported for tests; the popup reaches these by me
     if (error) await S.local.remove('cidError');
     return { signedIn: !!(cid && session), profile: cid?.profile || null, ...(error && { error }) };
   },
+  // HRVST usage collection: the Cumulus ID access token for the interface's collector (hrvst.js).
+  // Only extension pages reach this (see the sender check below); signed out, there is none.
+  hrvstToken: async () => {
+    const cid = await get('local', 'cid'); const session = await get('local', 'session');
+    if (!(cid?.token && session)) return { token: null };
+    // `owner` is a SHA-256 of the Cumulus ID username (never the username): the collector keeps unsent
+    // events on the device under it and sends them later only to that same person.
+    const name = cid.profile?.username;
+    let owner = null;
+    if (typeof name === 'string' && name) {
+      const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(name.toLowerCase()));
+      owner = [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    }
+    return { token: cid.token, owner };
+  },
   signIn: (m) => signIn({ create: m.create === true }),
   signOut: () => signOut(),
+  // In-app account deletion: the server erases this person's VEIL data, then this browser forgets it too.
+  deleteAccount: async () => {
+    const c = await get('session', 'conn');
+    if (c && c.state !== 'off') await disconnect();
+    await api('/v1/account/delete', { method: 'POST', body: { confirm: true } });
+    await signOut();
+    await S.local.remove(['lastServer', 'settings']);
+    return { ok: true };
+  },
   state: async () => (await get('session', 'conn')) || { state: 'off', server: await get('local', 'lastServer'), since: 0 },
   servers: async () => (await api('/v1/servers')).servers,
   connect: (m) => connect(String(m.server)),

@@ -16,6 +16,8 @@ public enum VeilBrand {
     public static let controlURL = URL(string: "https://api.infinitumveilvpn.app")!
     public static let siteURL = URL(string: "https://infinitumveilvpn.app/")!
     public static let privacyURL = URL(string: "https://infinitumveilvpn.app/privacy.html")!
+    /// Public page for deleting the account and data (Google Play and App Store review).
+    public static let deleteAccountURL = URL(string: "https://infinitumveilvpn.app/account/delete")!
     public static let firmWalletURL = URL(string: "https://firmwallet.app/?ref=veil")!
     public static let firmamentURL = URL(string: "https://firmnetwork.app/?ref=veil")!
     /// Cumulus://ID issuer. Same host the public site uses (`site/cumulus-id.js`).

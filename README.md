@@ -18,7 +18,7 @@ Ad revenue is pooled with the community and paid out in $VEIL.
 | `apps/apple/` | macOS 14 and iOS 17 app (SwiftUI) plus a Network Extension packet tunnel. Shared logic is the `VeilVPNKit` package | Package tests on Linux. Device tunnels need a signed Apple build. See `apps/apple/TESTING.md` |
 | `veil-vpn/` | The shared interface. In a normal web page it runs as a simulated demo; inside the extension it runs live | Working |
 | `shared/` | Reward and revenue-share rules (`economics.js`) and token signing (`token.js`) | Single source of truth |
-| `test/` | End-to-end tests (control + node, real sockets), Cumulus ID sign-in, VLESS / Shadowsocks link tests and a local Xray smoke test | 44 tests (2 need Linux and Xray); plus 16 Worker tests in `deploy/api` |
+| `test/` | End-to-end tests (control + node, real sockets), Cumulus ID sign-in, VLESS / Shadowsocks link tests and a local Xray smoke test | 75 tests (the Xray smoke test needs Linux or `XRAY_BIN`); plus 24 Worker tests in `deploy/api` and JVM unit tests in `android/app/src/test` |
 
 Requires Node.js 22.13 or newer. No third-party packages.
 
@@ -26,7 +26,7 @@ Requires Node.js 22.13 or newer. No third-party packages.
 
 ```bash
 cp .env.example .env        # then replace the three secrets
-npm test                    # 38 tests, including a local Xray smoke test
+npm test                    # 75 tests, including a local Xray smoke test (Linux, or set XRAY_BIN)
 npm run node                # terminal 1: VPN node on :9100, agent on :9101
 npm run control             # terminal 2: control server on :8787
 CONTROL_URL=http://127.0.0.1:8787 npm run build   # dist/extension and dist/firefox against this local control server
@@ -154,13 +154,18 @@ app and connected through a native bridge (`window.VeilAndroid`).
   so traffic is held rather than leaked.
 - The app's own control-server calls are excluded from the tunnel so it can always reconnect.
 
-Build (needs internet once to fetch Gradle and the libraries):
+Build (needs internet once to fetch Gradle and the libraries). `veilxray.aar` (Xray-core, built with gomobile
+from `android/xray`) is not committed: Gradle's `buildXrayAar` task, wired into `preBuild`, runs
+`scripts/build-xray-aar.sh` (`.ps1` on Windows) whenever the AAR is missing or the Go sources changed. It
+needs Go, the Android SDK with NDK 28.2.13676358 (`ANDROID_HOME`), and installs gomobile at the version in
+`android/xray/go.mod`. `-PveilSkipXrayAar=true` skips it. CI does the same.
 
 ```bash
 node scripts/build.mjs                              # copies the interface into the app
 cd android
 gradle wrapper --gradle-version 8.14.3              # once, with any installed Gradle
-./gradlew assembleDebug                             # app/build/outputs/apk/debug/app-debug.apk
+./gradlew assembleDebug                             # app/build/outputs/apk/debug/app-debug.apk (first run builds app/libs/veilxray.aar)
+./gradlew testDebugUnitTest                         # JVM unit tests (connect decisions, Xray configs)
 ./gradlew bundleRelease -PveilControlUrl=https://api.your-domain   # app-release.aab for Google Play
 ```
 
@@ -196,7 +201,15 @@ The existing upload certificate is `CN=VEIL VPN, O=Infinitum Corporation, C=US`,
 different digest, the file was signed with the wrong key. The live app is versionCode 9
 (`0.1.8`); the next upload needs a higher versionCode. `-PveilAllowTestAds=true` matches the
 AdMob sample IDs already in that live APK. Pass `-PveilAdmobAppId` and `-PveilAdmobBannerId`
-instead when Infinitum's own IDs should ship.
+(and optionally `-PveilAdmobInterstitialId`) instead when VEIL VPN's own IDs should ship.
+
+AdMob in the app: a 320x50 banner in the bottom ticker strip, and an interstitial shown only after
+the person turns VEIL off (not in the first two minutes after opening, at most once every 30
+minutes). VEIL Premium members get neither. Until VEIL VPN's own units exist, every build uses
+Google's official **TEST** IDs (app `ca-app-pub-3940256099942544~3347511713`, banner `.../9214589741`,
+interstitial `.../1033173712`); a release build refuses the TEST app and banner IDs, and without
+`-PveilAdmobInterstitialId` it shows no interstitial. Failed loads are retried after 1, 2, 4, 8 and
+then every 15 minutes, because ad servers are unreachable on some networks.
 Release lint needs extra downloads; on a network where those fail, add
 `-x lintVitalAnalyzeRelease -x lintVitalReportRelease -x lintVitalRelease`.
 
@@ -260,9 +273,11 @@ A user who turns the switch on is matched against those lists only when the node
 The Android app and the browser extensions sign people in with Cumulus ID (Infinitum's one sign-in,
 `id.cumuluscloud.app`). There is no VEIL password or PIN. **Signing in is optional: anyone can use VEIL VPN
 without logging in.** With no sign-in, the app and the extension get an anonymous session and every feature
-works, including connecting. The **Sign in** link at the top stays, and opens **Sign in with Cumulus ID** and
-**Create a Cumulus ID** (the same authorize request with `prompt=create`; Cumulus ID's page offers sign-up and
-comes back signed in). Signing in ties the person's devices to one account.
+works, including connecting. Since William's 2026-11-13 direction ("No sign-in at all", commit `90f2ca2`) the
+interface shows **no** sign-in screen or link; the plumbing below stays in the Android bridge and the extension
+worker (`signIn`, with `create` for **Create a Cumulus ID**, the same authorize request with `prompt=create`)
+so a sign-in entry can come back without new server work. Signing in would tie the person's devices to one
+account.
 
 - **Flow.** OAuth 2.0 code + PKCE, client `veil-vpn`. The app opens `/api/id/authorize` in a Custom Tab
   (Android) or a new tab (extension). Cumulus ID returns to `https://infinitumveilvpn.app/app-signin/?to=<app>`
@@ -282,6 +297,39 @@ comes back signed in). Signing in ties the person's devices to one account.
 - **Site.** The landing page header keeps the `site/cumulus-id.js` button, now with **Create a Cumulus ID**
   next to sign-in (`window.CumulusID.create()`).
 - **Web demo.** `veil-vpn/` in a plain web page is a simulation with nothing to sign in to, so it is not gated.
+
+## HRVST usage collection (Infinitum user file)
+
+The Android app and the extensions send usage events to the signed-in person's Infinitum user file at
+Infinitum HRVST, through HRVST's official collector only.
+
+- `veil-vpn/hrvst-usage.js` is HRVST's `src/collector/hrvst-usage.js`, copied unchanged
+  (`test/hrvst.test.js` checks it against HRVST's last commit when that repo is on the machine). Re-copy it
+  when HRVST changes it, then `npm run build` to refresh the Android copy.
+- It is started with `auto: false`: none of the collector's own error, web-vitals or campaign capture, so
+  every event goes through VEIL's allowlist below. Each event carries the collector's random `eid`, which
+  HRVST uses to drop a batch sent twice.
+- `veil-vpn/hrvst.js` starts it with app id `veil-vpn` and the person's Cumulus ID access token, which the
+  interface gets from its backend (`hrvstToken`: the extension worker's stored token, or the Android
+  bridge's `CidSignIn.accessToken`). Signed out, events wait on the device (at most 100) and nothing is sent.
+- What is sent is an allowlist per event, narrower than the collector's own filter: `app_open` (surface),
+  `connect` (protocol, tor, block), `connect_failed` (an error code), `disconnect` (whole minutes, at most
+  1440), `setting` (which setting, on/off or a protocol name), `pass_unlocked`, `sign_in`, and the catalog event
+  `screen.view` (through the collector's `screen()`: the tab opened and the tab before it, one of connect,
+  servers, earn, revenue, settings). Never hosts, DNS,
+  IP addresses, the VPN location, Wi-Fi names, wallet addresses or profile fields.
+- **Server.** Set the HRVST origin at build time: `HRVST_URL=https://<hrvst host> npm run build`. It must be
+  https (or a local `http://127.0.0.1`). Unset, the build writes an empty `hrvst-config.js` and nothing is
+  collected; no production HRVST host is assumed in this repo. On the HRVST side, add
+  `https://appassets.androidplatform.net` (the Android WebView origin) to `HRVST_USAGE_ORIGINS`; extension
+  pages reach it through their host permission.
+- Disclosed in `site/privacy-body.html` (section 04), the app's Settings note, and the Play data-safety
+  answers in `store/play/listing.md`.
+- iOS / macOS: `VeilVPNKit/HRVSTUsage.swift` ports the collector's rules onto the same HRVST API (with
+  `eid`), and `VeilUsage.swift` carries the same allowlist. The server comes from `VEIL_HRVST_URL` in
+  `Config/Shared.xcconfig` (empty: off). The token is read from the Keychain (`cid-token`).
+- **Currently dormant.** HRVST accepts events only with a Cumulus ID token, and VEIL VPN has had no
+  sign-in since 2026-11-13. Until William brings sign-in back on a surface, nothing reaches HRVST.
 
 ## What Infinitum can't see
 
@@ -428,7 +476,7 @@ data in the shared Supabase project "Infinitum Corp" (schema `veil_vpn`, migrati
 - **Safari extension.**
 - **Placeholders to replace:** the demo ads in `control/ads.json`.
 - **Direct downloads:** `powershell -ExecutionPolicy Bypass -File scripts\release-android.ps1 -VersionCode <n>
-  -VersionName <x.y.z> -AdmobAppId <id> -AdmobBannerId <id> -Publish` builds the signed APK and AAB with the key in
+  -VersionName <x.y.z> -AdmobAppId <id> -AdmobBannerId <id> [-AdmobInterstitialId <id>] -Publish` builds the signed APK and AAB with the key in
   `android/keystore/veil-upload.jks` (it asks for the password), refuses a debug-signed or wrong-version APK, then
   puts `veil-vpn.apk`, the Chrome/Edge zip and the Firefox zip with `SHA256SUMS.txt` in `dist/site/download/` and
   deploys the site. `-AllowTestAds` (without `-Publish`) is a dry run with Google's sample ads. `npm run build`

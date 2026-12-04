@@ -415,6 +415,30 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       return { ok: true };
     },
 
+    // In-app account deletion (App Store 5.1.1(v), Google Play account-deletion policy). Erases what VEIL
+    // keeps about this person: every session tied to their Cumulus ID (or just this device's anonymous
+    // session), live connections and tunnel peers (removed on the nodes), minutes, ad counts, accrued
+    // rewards, the linked wallet and the hashed device. Payouts already queued or paid stay as bookkeeping
+    // with no session or account behind them. The Cumulus ID account itself is deleted at Cumulus ID.
+    'POST /v1/account/delete': async (db, req, body) => {
+      const s = await auth(db, req);
+      if (body.confirm !== true) fail(400, 'confirm_required');
+      const ids = s.account ? (await db.all('SELECT id FROM sessions WHERE account = ?', s.account)).map((r) => String(r.id)) : [s.id];
+      for (const sid of ids) {
+        const c = await db.get('SELECT node, mode FROM conns WHERE sid = ?', sid);
+        const cn = c && (c.mode === 'ikev2' || c.mode === 'openvpn') && NODES.find((x) => x.id === c.node);
+        if (cn) await agent(cn, 'POST', '/accounts/remove', { user: account({ id: sid }, cn).user }).catch(() => {});
+        for (const p of await db.all('SELECT pubkey, node, ip FROM wg_peers WHERE sid = ?', sid)) {
+          const n = NODES.find((x) => x.id === p.node);
+          if (n) await agent(n, 'POST', '/peers/remove', { publicKey: p.pubkey, ip: String(p.ip) }).catch(() => {});
+        }
+        for (const t of ['conns', 'wg_peers', 'usage', 'member_ads', 'net_day']) await db.run(`DELETE FROM ${t} WHERE sid = ?`, sid);
+        await db.run("DELETE FROM payouts WHERE sid = ? AND status = 'accrued'", sid);
+        await db.run('DELETE FROM sessions WHERE id = ?', sid);
+      }
+      return { ok: true, deleted: ids.length };
+    },
+
     // One rewarded minute per call, at most once every 55 s, only while a connection is live.
     'POST /v1/heartbeat': async (db, req, body) => {
       const s = await auth(db, req);

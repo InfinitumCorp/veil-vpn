@@ -31,10 +31,16 @@ final class VeilModel {
     var selectedID: String?
     var link = TunnelSnapshot()
     var settings = VeilSettings.default
-    var account: AccountSnapshot?
+    var account: AccountSnapshot? {
+        didSet { if let account { premium = account.premium } }
+    }
     var pool: PoolSnapshot?
     var revenue: RevenueSnapshot?
     var ad: SponsorAd?
+    /// VEIL Premium: no curated ad and no AdMob ad (the server's word, kept across launches).
+    var premium = UserDefaults.standard.bool(forKey: "veil-premium") {
+        didSet { AdMobAds.shared.setPremium(premium) }
+    }
     var blocked = 0
     var networkType = "none"
     var now = Date()
@@ -57,11 +63,13 @@ final class VeilModel {
     private var lastAlertAt: Date?
     private var sceneActive = true
     private var uiTest = false
+    private let platform: String
+    /// HRVST usage collection (VEIL VPN allowlist). Nil when the build names no HRVST server.
+    private let usage: HRVSTUsage?
 
     init() {
         let isUITest = CommandLine.arguments.contains("-veil-ui-test")
         uiTest = isUITest
-        let platform: String
         #if os(macOS)
         platform = "macos"
         #else
@@ -93,13 +101,31 @@ final class VeilModel {
             settings = VeilSettings(json: data)
         }
         selectedID = defaults.string(forKey: "veil-vpn-server")
+        let hrvst = isUITest ? nil : VeilUsage.endpoint(Bundle.main.object(forInfoDictionaryKey: "VEILHRVSTURL") as? String)
+        usage = hrvst.map { HRVSTUsage(app: VeilUsage.app, endpoint: $0, transport: URLSessionTransport(), token: { KeychainStore.cumulusToken() }, store: UserDefaultsQueueStore(app: VeilUsage.app)) }
+    }
+
+    private func record(_ name: String, _ props: [String: VeilUsage.Prop] = [:]) {
+        guard let usage else { return }
+        Task { await usage.trackVeil(name, props) }
+    }
+
+    /// HRVST `screen.view` for a tab change (called from RootView's onChange of `tab`).
+    func noteScreen(_ tab: AppTab, from previous: AppTab?) {
+        guard let usage else { return }
+        Task { await usage.trackScreen(tab.rawValue, from: previous?.rawValue) }
     }
 
     func boot() async {
         guard !booted else { return }
         booted = true
         if uiTest { return }
+        if let usage { await usage.enable() }
+        record("app_open", ["surface": .text(platform)])
+        noteScreen(tab, from: nil)
         await reloadAccount()
+        AdMobAds.shared.setPremium(premium)
+        AdMobAds.shared.start()
         await loadServers()
         link = await tunnels.snapshot(previous: link)
         if settings.auto, link.state == .off, selectedID != nil {
@@ -108,12 +134,19 @@ final class VeilModel {
         Task { await poll() }
     }
 
-    func setScene(active: Bool) { sceneActive = active }
+    func setScene(active: Bool) {
+        sceneActive = active
+        if !active, let usage { Task { await usage.flush() } }
+    }
 
     func togglePower() async {
         if link.state != .off {
+            if let since = link.sinceDate {
+                record("disconnect", ["minutes": .number(Date().timeIntervalSince(since) / 60)])
+            }
             await tunnels.disconnect()
             link = TunnelSnapshot(server: selectedID, region: link.region, proto: settings.tunnelProto)
+            AdMobAds.shared.naturalBreak()
             return
         }
         guard let server = selected else {
@@ -153,10 +186,12 @@ final class VeilModel {
                 link.proto = "wireguard"
             }
             defaults.set(server.id, forKey: "veil-vpn-server")
+            record("connect", ["protocol": .text(link.proto), "tor": .bool(link.tor), "block": .bool(settings.block)])
             await persistToken()
             await loadAd()
         } catch {
             link.state = .off
+            record("connect_failed", ["reason": .text((error as? VeilAPIError)?.code ?? "network_unreachable")])
             show(Self.message(error))
         }
     }
@@ -207,6 +242,9 @@ final class VeilModel {
         case "ws": settings.ws.toggle()
         default: break
         }
+        if let value = Self.settingValue(key, settings) {
+            record("setting", ["key": .text(key), "value": .bool(value)])
+        }
         let offered = ManualSetup.deviceModes(vless: settings.vless, shadowsocks: settings.shadowsocks, webSocket: settings.ws)
         if !offered.contains(where: { $0.0 == deviceMode }) { deviceMode = "wireguard" }
         saveSettings()
@@ -223,6 +261,7 @@ final class VeilModel {
         guard next != settings.tunnelProto else { return }
         settings.proto = next
         saveSettings()
+        record("setting", ["key": .text("proto"), "value": .text(next)])
         if link.state != .off {
             await togglePower()
             await togglePower()
@@ -242,6 +281,22 @@ final class VeilModel {
                 show("Linked")
             }
             await persistToken()
+        } catch {
+            show(Self.message(error))
+        }
+    }
+
+    /// Settings, Delete account and data (App Store 5.1.1(v)): the server erases this person's VEIL data, then
+    /// this device forgets the session, the Cumulus ID token and the linked wallet.
+    func deleteAccount() async {
+        do {
+            if link.state != .off { await togglePower() }
+            try await client.deleteAccount()
+            KeychainStore.setSessionToken(nil)
+            KeychainStore.setCumulusToken(nil)
+            account = nil
+            walletDraft = ""
+            show("Your VEIL account and data were deleted")
         } catch {
             show(Self.message(error))
         }
@@ -383,7 +438,15 @@ final class VeilModel {
     func loadRevenue() async { revenue = try? await client.revenue() }
 
     func loadAd() async {
-        let next = try? await client.ad(region: selected?.region ?? "global")
+        let next: SponsorAd?
+        do {
+            next = try await client.ad(region: selected?.region ?? "global")
+            premium = false
+        } catch let error as VeilAPIError where error.code == "premium_no_ads" {
+            premium = true
+            ad = nil
+            return
+        } catch { next = nil }
         if let next { ad = next }
         if link.state == .on, sceneActive, let ad {
             try? await client.adEvent(id: ad.id, kind: "view")
@@ -399,6 +462,21 @@ final class VeilModel {
         Task {
             try? await Task.sleep(nanoseconds: 2_400_000_000)
             if toast == text { toast = nil }
+        }
+    }
+
+    private static func settingValue(_ key: String, _ s: VeilSettings) -> Bool? {
+        switch key {
+        case "block": return s.block
+        case "alerts": return s.alerts
+        case "kill": return s.kill
+        case "tor": return s.tor
+        case "auto": return s.auto
+        case "earn": return s.earn
+        case "vless": return s.vless
+        case "shadowsocks": return s.shadowsocks
+        case "ws": return s.ws
+        default: return nil
         }
     }
 

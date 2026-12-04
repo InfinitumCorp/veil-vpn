@@ -3,6 +3,8 @@
 //  - demo: in a plain web page, where a site cannot route traffic, everything is simulated
 import { RATE_PER_MIN, MAX_MIN, MAX_DAY, REF_PRICE, TIERS, tierOf, split, memberShare } from './economics.js';
 import { bottomConnectLabel, connectTarget } from './connect-target.js';
+import { startUsage } from './hrvst.js';
+import { HRVST_URL } from './hrvst-config.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -104,6 +106,7 @@ function demoBackend() {
     async claim() { const n = S.pending; S.pending = 0; save(); return { queued: n > 0 ? 1 : 0 }; },
     setEarn(v) { earn = v; },
     async manual() { throw new Error('demo_manual'); },
+    async deleteAccount() { S = fresh(); save(); return { ok: true }; },
     // The demo is a simulation with nothing to sign in to; the app and the extension use Cumulus ID.
     async account() { return { signedIn: true, demo: true }; },
   };
@@ -162,10 +165,20 @@ function liveBackend() {
     account: () => raw('account'),
     signIn: (create) => raw('signIn', { create: !!create }),
     signOut: () => raw('signOut'),
+    // In-app account deletion: erases this person's VEIL data on the server and on this device.
+    deleteAccount: () => raw('deleteAccount'),
   };
 }
 
 const api = LIVE ? liveBackend() : demoBackend();
+// HRVST usage collection (always on once signed in with Cumulus ID; see hrvst.js for what is sent).
+const usage = LIVE ? startUsage({ endpoint: HRVST_URL, fetchToken: () => api.call('hrvstToken'), surface: api.mode }) : startUsage({});
+if (usage.active) {
+  // Sign-in finishes in another tab or a Custom Tab: pick the token up when the interface is back.
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') usage.refresh(); });
+  setInterval(() => usage.refresh(), 60_000);
+}
+let connectedAt = 0;
 if (EXT) document.documentElement.classList.add('ext');
 
 // ---------------------------------------------------------------- settings
@@ -244,6 +257,7 @@ const route = () => {
   const v = VIEWS.includes(h) ? h : 'connect';
   VIEWS.forEach((n) => { $(`#view-${n}`).hidden = n !== v; });
   $$('[data-nav]').forEach((a) => (a.dataset.nav === v ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
+  usage.screen(v);
   if (v === 'revenue') renderRevenue();
   if (v === 'earn') renderEarn();
   if (v === 'servers' || v === 'connect') retryServers();
@@ -324,7 +338,7 @@ power.addEventListener('click', async (e) => {
   const my = ++attempt;
   try {
     // Connected, reconnecting or still waiting for the first handshake: the button stops the tunnel.
-    if (conn.state !== 'off') { conn = { state: 'off' }; paintConn(); conn = await api.disconnect(); down = up = 0; paintConn(); return; }
+    if (conn.state !== 'off') { noteDisconnect(); conn = { state: 'off' }; paintConn(); conn = await api.disconnect(); down = up = 0; paintConn(); return; }
     if (!servers.length) await loadServers();
     const id = resolveServer();
     // No location chosen: resolveServer already reused the last connection, or a location on screen.
@@ -338,10 +352,16 @@ power.addEventListener('click', async (e) => {
       const next = await api.connect(id);
       if (my !== attempt) return;
       conn = next; paintConn();
+      connectedAt = Date.now();
+      usage.track('connect', { protocol: SET.proto, tor: !!SET.tor, block: !!SET.block });
       loadAd();
     } finally { connectFlight--; }
-  } catch (e) { if (my !== attempt) return; conn = { state: 'off' }; paintConn(); noteConnectError(e.message); if (e.message === 'pass_required') showGate(); }
+  } catch (e) { if (my !== attempt) return; conn = { state: 'off' }; paintConn(); noteConnectError(e.message); usage.track('connect_failed', { reason: e.message }); if (e.message === 'pass_required') showGate(); }
 });
+function noteDisconnect() {
+  usage.track('disconnect', connectedAt ? { minutes: (Date.now() - connectedAt) / 60_000 } : {});
+  connectedAt = 0;
+}
 $('#location-btn').addEventListener('click', () => { location.hash = 'servers'; });
 function renderLoc() {
   const s = srv(selected); if (!s) return;
@@ -365,7 +385,7 @@ $('#srv-list').addEventListener('click', async (e) => {
   rememberServer(selected);
   renderLoc(); renderServers($('#srv-search').value);
   location.hash = 'connect';
-  if (conn.state === 'on') { conn = await api.disconnect(); paintConn(); power.click(); }
+  if (conn.state === 'on') { noteDisconnect(); conn = await api.disconnect(); paintConn(); power.click(); }
 });
 
 // ---------------------------------------------------------------- ads
@@ -424,7 +444,7 @@ async function showGate() {
   await new Promise((done) => {
     go.onclick = async () => {
       go.disabled = true; label.textContent = 'Unlocking…';
-      try { await api.passFinish(t.ticket); done(); }
+      try { await api.passFinish(t.ticket); usage.track('pass_unlocked'); done(); }
       catch (e) {
         if (e.message === 'ad_not_finished') setTimeout(() => go.onclick(), 1500);
         else if (e.message === 'bad_ticket') { gate.hidden = true; gateOpen = false; showGate(); }
@@ -525,6 +545,28 @@ $('#wallet-form').addEventListener('submit', async (e) => {
     paintWallet(m.wallet); toast(m.wallet ? 'Linked' : 'Unlinked');
   } catch (err) { toast(errText(err)); }
 });
+// Delete account and data (App Store 5.1.1(v), Google Play account deletion): two taps, no dialog.
+{
+  const btn = $('#delete-account'); let armed = 0;
+  btn.addEventListener('click', async () => {
+    if (!armed) {
+      btn.textContent = 'Tap again to delete';
+      armed = setTimeout(() => { armed = 0; btn.textContent = 'Delete'; }, 6000);
+      return;
+    }
+    clearTimeout(armed); armed = 0; btn.disabled = true;
+    try {
+      if (conn.state === 'on') await api.disconnect().catch(() => {});
+      await api.deleteAccount();
+      try { localStorage.removeItem(SET_KEY); } catch { /* storage unavailable */ }
+      Object.assign(SET, DEFAULT_SET);
+      $$('[data-set]').forEach((el) => { const k = el.dataset.set; if (el.type === 'checkbox') el.checked = !!SET[k]; else el.value = SET[k]; });
+      paintWallet(null); usage.refresh?.();
+      toast('Your VEIL account and data were deleted');
+    } catch (err) { toast(errText(err)); }
+    btn.disabled = false; btn.textContent = 'Delete';
+  });
+}
 $$('[data-set]').forEach((el) => {
   const k = el.dataset.set;
   if (el.type === 'checkbox') el.checked = !!SET[k]; else el.value = SET[k];
@@ -532,6 +574,7 @@ $$('[data-set]').forEach((el) => {
     // Tor needs a location that offers it; say so instead of breaking the connection.
     if (k === 'tor' && el.checked && LIVE && srv(selected)?.tor === false) { el.checked = false; return toast(errText(new Error('tor_unavailable'))); }
     SET[k] = el.type === 'checkbox' ? el.checked : el.value; saveSet();
+    usage.track('setting', { key: k, value: SET[k] });
     if (LIVE && k !== 'earn') api.call('setting', { key: k, value: SET[k] }).catch(() => {});
     if (k === 'earn') api.setEarn(SET[k]);
     if (k === 'proto') paintProto();

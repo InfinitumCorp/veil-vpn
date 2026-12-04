@@ -60,6 +60,8 @@ $VEIL is a utility token. It is not equity, income or an investment return, and 
 
 **Data safety**
 - Data collected: Device or other IDs (a hashed install ID, used for fraud prevention only, not shared). App activity: connected minutes, ad views and clicks counted per anonymous session (app functionality and fraud prevention, not shared).
+- App activity, Infinitum user file (HRVST): when signed in with Cumulus ID, app interactions (app opened, connect with protocol / Tor / tracker-blocking flags, connect error code, connection length in whole minutes, a setting turned on or off, ad pass unlocked, sign-in, which app tab was opened and from which tab). Collected, not optional while signed in, linked to the user's Cumulus ID, used for analytics and the user's own file; kept 30 days; the user can export and erase it in HRVST. Never websites, DNS, IPs, VPN location or Wi-Fi names. Shared only if the user separately joins an aggregate group report in HRVST (10+ people, group figures only).
+- Google AdMob (free users, not Premium): Device or other IDs (advertising ID) and app interactions, collected and shared with Google for advertising and fraud prevention, under Google's consent form where required (EEA, UK, Switzerland).
 - Optional: Solana wallet address, only if the user links one to claim rewards.
 - Not collected: name, email, phone, location, web browsing, contacts, files.
 - Data is encrypted in transit. Users can unlink their wallet in the app.

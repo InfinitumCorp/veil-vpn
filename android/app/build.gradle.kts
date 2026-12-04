@@ -11,13 +11,18 @@ val controlUrl = (findProperty("veilControlUrl") as String?) ?: "http://10.0.2.2
 val cidIssuer = ((findProperty("veilCidIssuer") as String?) ?: "https://id.cumuluscloud.app").trimEnd('/')
 val cidReturnBase = (findProperty("veilCidReturn") as String?) ?: "https://infinitumveilvpn.app/app-signin/"
 
-// AdMob. Both IDs are public (they ship inside the app). Until Infinitum's own IDs are passed with
-// -PveilAdmobAppId=ca-app-pub-...~... -PveilAdmobBannerId=ca-app-pub-.../..., Google's sample IDs
-// are used, which serve test ads only. A release build refuses the sample IDs.
-val admobTestAppId = "ca-app-pub-3940256099942544~3347511713"
-val admobTestBannerId = "ca-app-pub-3940256099942544/9214589741"
+// AdMob. The IDs are public (they ship inside the app). Until VEIL VPN's own IDs are passed with
+// -PveilAdmobAppId=ca-app-pub-...~... -PveilAdmobBannerId=ca-app-pub-.../...
+// -PveilAdmobInterstitialId=ca-app-pub-.../..., Google's official TEST IDs below are used, which serve
+// test ads only. They are TEST IDs: replace them with VEIL VPN's production units, never another
+// product's. A release build refuses the TEST app and banner IDs; without its own interstitial unit
+// a release build simply shows no interstitial.
+val admobTestAppId = "ca-app-pub-3940256099942544~3347511713"          // TEST
+val admobTestBannerId = "ca-app-pub-3940256099942544/9214589741"       // TEST (banner)
+val admobTestInterstitialId = "ca-app-pub-3940256099942544/1033173712" // TEST (interstitial)
 val admobAppId = (findProperty("veilAdmobAppId") as String?) ?: admobTestAppId
 val admobBannerId = (findProperty("veilAdmobBannerId") as String?) ?: admobTestBannerId
+val admobInterstitialId = (findProperty("veilAdmobInterstitialId") as String?)?.trim()
 
 // Release signing. Secrets never live in this file: they come from android/keystore.properties
 // (kept out of version control) or, on a build server, from environment variables.
@@ -52,6 +57,7 @@ android {
         buildConfigField("boolean", "GEO_ROUTING", if ((findProperty("veilGeoRouting") as String?) == "true") "true" else "false")
         buildConfigField("String", "CID_ISSUER", "\"$cidIssuer\"")
         buildConfigField("String", "ADMOB_BANNER_ID", "\"$admobBannerId\"")
+        buildConfigField("String", "ADMOB_INTERSTITIAL_ID", "\"${admobInterstitialId ?: admobTestInterstitialId}\"")
         manifestPlaceholders["admobAppId"] = admobAppId
     }
 
@@ -79,6 +85,10 @@ android {
             manifestPlaceholders["cidScheme"] = "veilvpn"
             buildConfigField("String", "CID_SCHEME", "\"veilvpn\"")
             buildConfigField("String", "CID_RETURN", "\"${cidReturnBase}?to=veilvpn\"")
+            // No TEST interstitial in a store build: VEIL VPN's own unit, or none (-PveilAllowTestAds keeps the TEST one).
+            val releaseInterstitial = admobInterstitialId
+                ?: if (findProperty("veilAllowTestAds") == "true") admobTestInterstitialId else ""
+            buildConfigField("String", "ADMOB_INTERSTITIAL_ID", "\"$releaseInterstitial\"")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -91,6 +101,9 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
+
+    // JVM unit tests (app/src/test) cover the pure logic: connect decisions, Xray configs.
+    testOptions { unitTests.isReturnDefaultValues = true }
 }
 
 // A release build must talk to the control server over HTTPS and must be signed.
@@ -100,12 +113,33 @@ tasks.matching { it.name.matches(Regex("(assemble|bundle)Release")) }.configureE
         check(canSign || allowUnsigned) { "Release builds need a signing key: see android/keystore.properties.example. Pass -PveilUnsignedRelease=true to build unsigned outputs and sign them with the existing veil-upload key." }
         // -PveilAllowTestAds=true: a release build for a test phone only, never for the store.
         check(findProperty("veilAllowTestAds") == "true" || (admobAppId != admobTestAppId && admobBannerId != admobTestBannerId)) { "Release builds need Infinitum's AdMob IDs: -PveilAdmobAppId=... -PveilAdmobBannerId=..." }
+        check(findProperty("veilAllowTestAds") == "true" || admobInterstitialId != admobTestInterstitialId) { "Release builds cannot use the TEST interstitial ID" }
     }
 }
 
+// veilxray.aar (Xray-core through gomobile) is a gitignored build output made from android/xray. A clean
+// checkout gets it here: the task runs scripts/build-xray-aar.(sh|ps1) when the AAR is missing or older
+// than the Go sources. Needs Go, the Android NDK and network access once (see README, "Build").
+// -PveilSkipXrayAar=true skips it (for a build that supplies its own AAR).
+val xrayAar = layout.projectDirectory.file("libs/veilxray.aar").asFile
+val xraySrc = rootProject.layout.projectDirectory.dir("xray").asFile
+val buildXrayAar by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Builds app/libs/veilxray.aar from android/xray with gomobile"
+    val windows = org.gradle.internal.os.OperatingSystem.current().isWindows
+    val script = rootProject.layout.projectDirectory.file("../scripts/build-xray-aar." + (if (windows) "ps1" else "sh")).asFile
+    inputs.files(fileTree(xraySrc) { include("**/*.go", "go.mod", "go.sum") })
+    inputs.file(script)
+    outputs.file(xrayAar)
+    onlyIf { findProperty("veilSkipXrayAar") != "true" }
+    if (windows) commandLine("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script.absolutePath)
+    else commandLine("bash", script.absolutePath)
+}
+tasks.named("preBuild") { dependsOn(buildXrayAar) }
+
 dependencies {
-    implementation("com.wireguard.android:tunnel:1.0.20230706")
-    // Xray-core for VLESS Reality and the HTTPS-proxy tunnel: built by scripts/build-xray-aar.ps1 (gitignored).
+    implementation("com.wireguard.android:tunnel:1.0.20260102")
+    // Xray-core for VLESS Reality and the HTTPS-proxy tunnel: built by the buildXrayAar task (scripts/build-xray-aar.*, gitignored).
     implementation(files("libs/veilxray.aar"))
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("androidx.activity:activity-ktx:1.10.1")
@@ -119,4 +153,8 @@ dependencies {
     implementation("com.google.android.ump:user-messaging-platform:3.2.0")
     // Amplitude: app opens and sessions only (see Analytics.kt).
     implementation("com.amplitude:analytics-android:1.37.1")
+
+    testImplementation("junit:junit:4.13.2")
+    // android.jar's org.json is a stub on the JVM; the real implementation runs the Xray config tests.
+    testImplementation("org.json:json:20250517")
 }
