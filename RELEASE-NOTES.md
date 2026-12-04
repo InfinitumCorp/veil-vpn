@@ -59,3 +59,6 @@ Version in code: `0.1.0`. No signed release APK or AAB has been produced (that n
 ### Known limits
 - The Android app on the test phone is still the 29 Nov debug build (0.1.0). Reinstalling needs the matching debug key or a manual uninstall, which wipes app data.
 - The Android VEIL VPN screen has no sign-in screen, so the VPN works signed out. The Cumulus ID token (`cid-token`, Keychain on Apple, `CidSignIn` on Android) is used only for HRVST, and HRVST collects nothing while signed out.
+
+## Unreleased (4 Dec 2026)
+- Server latency ranking logic (`shared/server-rank.js`): fastest measured server first, and a default for Connect (last connected, else fastest). Tested, not yet shown in the UI.
