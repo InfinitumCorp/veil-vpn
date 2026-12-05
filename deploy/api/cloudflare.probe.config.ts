@@ -8,7 +8,7 @@ import { bindings, defineConfig, triggers } from "cf/config";
 
 export default defineConfig({
   worker: {
-    name: "veil-vpn-api-probe2",
+    name: "veil-vpn-api-flight",
     entrypoint: "./src/worker.js",
     compatibilityDate: "2026-11-04",
     compatibilityFlags: ["nodejs_compat"],
