@@ -67,14 +67,18 @@ export function makeWorker(openDb = openPostgres, { fetchFn = fetch } = {}) {
         header: (k) => request.headers.get(k) ?? undefined,
         ip: request.headers.get('cf-connecting-ip') || '',
       };
-      let conn;
-      const db = new Proxy({}, { get: (_, k) => { conn ??= openDb(env); return conn.db[k]; } });
+      let conn, dbError = null;
+      const db = new Proxy({}, { get: (_, k) => {
+        try { conn ??= openDb(env); } catch (e) { dbError = e.message; throw e; }
+        return conn.db[k];
+      } });
       try {
         const [code, body] = await c.handle(db, req, async () => parseBody(await request.text()));
         return json(code, body);
       } catch (e) {
         console.error(e.message);
-        return json(503, { error: 'not_configured' });
+        // Name the cause so an unbound database is distinguishable from a query bug.
+        return json(503, { error: 'not_configured', detail: dbError || e.message });
       } finally {
         if (conn) { const p = conn.close(); if (ctx?.waitUntil) ctx.waitUntil(p); else await p; }
       }
