@@ -65,11 +65,39 @@ for (const [k, v] of Object.entries({ TOKEN_SECRET, AGENT_SECRET })) {
 const v4 = (ip) => ip.split('.').reduce((a, o) => (a << 8) + Number(o), 0) >>> 0;
 const inV4 = (ip, base, bits) => (v4(ip) >>> (32 - bits)) === (v4(base) >>> (32 - bits));
 const PRIVATE_V4 = [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16], ['224.0.0.0', 4], ['240.0.0.0', 4]];
+function ipv6Groups(ip) {
+  let s = String(ip).toLowerCase().replace(/%.*$/, '');
+  const v4 = /(\d+\.\d+\.\d+\.\d+)$/.exec(s);
+  if (v4) {
+    const p = v4[1].split('.').map(Number);
+    if (p.length !== 4 || p.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+    s = s.slice(0, -v4[1].length) + `${((p[0] << 8) | p[1]).toString(16)}:${((p[2] << 8) | p[3]).toString(16)}`;
+  }
+  const parts = s.split('::');
+  if (parts.length > 2) return null;
+  const head = parts[0] ? parts[0].split(':') : [];
+  const tail = parts.length === 2 && parts[1] ? parts[1].split(':') : [];
+  const missing = 8 - head.length - tail.length;
+  if (parts.length === 1 ? head.length !== 8 : missing < 1) return null;
+  const raw = [...head, ...(parts.length === 2 ? Array(missing).fill('0') : []), ...tail];
+  if (raw.length !== 8 || raw.some((h) => !/^[0-9a-f]{1,4}$/.test(h))) return null;
+  return raw.map((h) => parseInt(h, 16));
+}
+const embeddedV4 = (g, i) => `${g[i] >> 8}.${g[i] & 255}.${g[i + 1] >> 8}.${g[i + 1] & 255}`;
 const isPrivate = (ip) => {
   if (net.isIPv4(ip)) return PRIVATE_V4.some(([b, n]) => inV4(ip, b, n));
+  if (!net.isIPv6(ip)) return false;
+  const g = ipv6Groups(ip);
+  if (!g) return true;
+  const zeros = (n) => g.slice(0, n).every((x) => x === 0);
+  // IPv4-mapped, well-known NAT64 and 6to4 all carry an IPv4 address. Judge that address.
+  if (zeros(5) && g[5] === 0xffff) return isPrivate(embeddedV4(g, 6));
+  if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((x) => x === 0)) return isPrivate(embeddedV4(g, 6));
+  if (g[0] === 0x2002) return isPrivate(embeddedV4(g, 1));
+  if (zeros(6)) return true;
+  if (g[0] === 0x64 && g[1] === 0xff9b) return true;
   const l = ip.toLowerCase();
-  if (l.startsWith('::ffff:')) return isPrivate(l.slice(7));
-  return l === '::' || l === '::1' || /^f[cd]/.test(l) || /^fe[89ab]/.test(l) || l.startsWith('ff');
+  return l === '::' || /^f[cd]/.test(l) || /^fe[89ab]/.test(l) || l.startsWith('ff');
 };
 async function resolveSafe(host, port) {
   if (!port || port < 1 || port > 65535 || BLOCKED_PORTS.has(port)) throw new Error('blocked_port');
