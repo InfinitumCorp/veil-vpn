@@ -186,14 +186,21 @@ object Vpn {
     private fun keyPair(ctx: Context): KeyPair {
         val prefs = ctx.getSharedPreferences("veil", Context.MODE_PRIVATE)
         prefs.getString("wg_private", null)?.let { plain ->
-            prefs.edit().putString("wg_private_sealed", KeyVault.seal(plain)).remove("wg_private").apply()
+            prefs.edit().putString("wg_private_inf512", Inf512.seal(ctx, plain, "wg_private")).remove("wg_private").apply()
             return KeyPair(Key.fromBase64(plain))
         }
+        prefs.getString("wg_private_inf512", null)?.let { sealed ->
+            runCatching { Inf512.open(ctx, sealed, "wg_private") }.getOrNull()?.let { return KeyPair(Key.fromBase64(it)) }
+        }
+        // Earlier versions kept it sealed by the Keystore alone (inf512-v1 migration: reseal on first read).
         prefs.getString("wg_private_sealed", null)?.let { sealed ->
-            runCatching { KeyVault.open(sealed) }.getOrNull()?.let { return KeyPair(Key.fromBase64(it)) }
+            runCatching { KeyVault.open(sealed) }.getOrNull()?.let { plain ->
+                prefs.edit().putString("wg_private_inf512", Inf512.seal(ctx, plain, "wg_private")).remove("wg_private_sealed").apply()
+                return KeyPair(Key.fromBase64(plain))
+            }
         }
         val kp = KeyPair()
-        prefs.edit().putString("wg_private_sealed", KeyVault.seal(kp.privateKey.toBase64())).apply()
+        prefs.edit().putString("wg_private_inf512", Inf512.seal(ctx, kp.privateKey.toBase64(), "wg_private")).apply()
         return kp
     }
 
