@@ -12,6 +12,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import dgram from 'node:dgram';
 import dns from 'node:dns/promises';
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { timingSafeEqual } from 'node:crypto';
@@ -35,6 +36,11 @@ const WG_IFACE = env('WG_IFACE', 'wg0');
 const AWG_IFACE = env('AWG_IFACE', 'awg0');   // AmneziaWG: peers in 10.70.0.0/16
 const WG_DRY_RUN = env('WG_DRY_RUN', process.platform === 'linux' ? '' : '1') === '1';
 const BLOCKED_PORTS = new Set([25, 465, 587]);              // no outbound mail relaying
+// Ports of the UDP inbounds, only so `/net` can report whether they answer. They are opened by
+// provision.sh (wg0 ListenPort, OpenVPN), never by this process.
+const WG_PORT = Number(env('WG_PORT', 51820));
+const AWG_PORT = Number(env('AWG_PORT', 51821));
+const OVPN_PORT = Number(env('OPENVPN_PORT', 1194));
 const PROBE_HOST = 'veil-check.invalid';                    // reserved TLD, never resolves
 const TOR_SOCKS = env('TOR_SOCKS', '');                     // e.g. 127.0.0.1:9050; empty = no Tor on this node
 const NFT_DRY_RUN = env('NFT_DRY_RUN', WG_DRY_RUN ? '1' : '') === '1';
@@ -188,17 +194,34 @@ function splitHostPort(addr) {
   if (!host || !Number.isInteger(port) || port < 1 || port > 65535) return null;
   return { host, port };
 }
-const probeAddr = (addr) => new Promise((resolve) => {
+const probeAddr = (addr, kind = 'tcp') => new Promise((resolve) => {
   const hp = splitHostPort(addr);
   if (!hp) return resolve(false);
-  const s = net.connect({ host: hp.host, port: hp.port });
+  const s = kind === 'udp' ? dgram.createSocket('udp4') : net.connect({ host: hp.host, port: hp.port });
   let done = false;
-  const fin = (ok) => { if (done) return; done = true; s.destroy(); resolve(ok); };
-  s.setTimeout(400);
+  const fin = (ok) => { if (done) return; done = true; if (kind === 'udp') { try { s.close(); } catch { /* closed */ } } else s.destroy(); resolve(ok); };
+  s.setTimeout?.(400);
   s.once('connect', () => fin(true));
   s.once('timeout', () => fin(false));
   s.once('error', () => fin(false));
+  if (kind === 'udp') { setTimeout(() => fin(false), 500); s.connect(hp.port, hp.host); }
 });
+
+// A WireGuard-shaped packet: the node answers any peer with a cookie reply (type 3) once the
+// peers index is loaded, so a reply proves the inbound is live and not just the port filtered.
+const udpProbe = (port) => new Promise((resolve) => {
+  const s = dgram.createSocket('udp4');
+  let done = false;
+  const fin = (ok) => { if (done) return; done = true; try { s.close(); } catch { /* closed */ } resolve(ok); };
+  s.once('message', () => fin(true));
+  s.once('error', () => fin(false));
+  s.send(Buffer.concat([Buffer.from([3, 0, 0, 0]), Buffer.alloc(60)]), port, '127.0.0.1', () => {});
+  setTimeout(() => fin(false), 500);
+});
+
+// Interface name of a link, or null. `wg show interfaces` prints one per line.
+const ifaceLink = (iface) => run(['show', iface]).then((out) => (out.trim() ? iface : null), () => null);
+const DRIVE = () => (WG_DRY_RUN ? 'dry-run' : 'wg');
 // Addresses come from provision.sh. Unset means this node does not offer that inbound.
 export async function xrayServices() {
   const map = [
@@ -436,16 +459,29 @@ const agentHandler = async (req, res) => {
       if (a) { a.live = 0; if (!validAcct(a)) accounts.delete(body.user); await persist(); }
       return agentJson(res, 200, { ok: true });
     }
+    // What the node can prove about itself, for fleet diagnosis. Each UDP entry says whether the
+    // port is open *and* whether a WireGuard-shaped probe sent to it came back: an open port that
+    // stays silent is the signature of a firewall that drops rather than a missing daemon.
+    if (req.method === 'GET' && req.url === '/net') {
+      const udp = await Promise.all([['wireguard', WG_PORT], ['amneziawg', AWG_PORT], ['openvpn', OVPN_PORT]].map(async ([name, port]) => {
+        const open = await probeAddr(`127.0.0.1:${port}`, 'udp');
+        return { name, port, open, answered: open ? await udpProbe(port) : false };
+      }));
+      return agentJson(res, 200, {
+        node: NODE_ID, wg: WG_IFACE, awg: AWG_IFACE, dryRun: WG_DRY_RUN,
+        agents: await Promise.all([WG_IFACE, AWG_IFACE].map(async (i) => ({ iface: i, up: (await ifaceLink(i)) !== null }))),
+        udp, drive: DRIVE(),
+      });
+    }
     // How many trackers this user had blocked today (tunnel IP for WireGuard, token id for browsers).
-    if (req.method === 'GET' && req.url.startsWith('/blocked')) {
-      const u = new URL(req.url, 'http://x');
+    if (req.method === 'GET' && req.url.startsWith('/blocked')) {      const u = new URL(req.url, 'http://x');
       const ip = u.searchParams.get('ip'), sid = u.searchParams.get('sid'), acct = u.searchParams.get('acct');
       let n = (ip && IP_RE.test(ip) ? blockedCount.get(ip) : 0) + (sid ? blockedCount.get(`t:${sid}`) : 0);
       if (acct) for (const [tip, user] of bound) if (user === acct) n += blockedCount.get(tip);
       return agentJson(res, 200, { blocked: n });
     }
     agentJson(res, 404, { error: 'not_found' });
-  } catch { agentJson(res, 500, { error: 'wg_failed' }); }
+  } catch (e) { console.error('agent: ' + e.message); agentJson(res, 500, { error: 'wg_failed' }); }
 };
 
 export function start() {
