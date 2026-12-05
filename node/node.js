@@ -14,6 +14,7 @@ import https from 'node:https';
 import net from 'node:net';
 import dns from 'node:dns/promises';
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { readSealed, writeSealed } from '../shared/inf512-fs.js';
 import { timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
@@ -310,8 +311,8 @@ const accounts = new Map();   // user -> { pass, live, manual, tor, block }
 const bound = new Map();      // tunnel IP -> user (IKEv2 / OpenVPN clients that are up now)
 const validAcct = (a, now = Date.now()) => !!a && Math.max(a.live, a.manual) > now;
 if (ACCOUNTS_FILE) {
-  try { for (const [u, a] of Object.entries(JSON.parse(readFileSync(ACCOUNTS_FILE, 'utf8')))) if (USER_RE.test(u) && validAcct(a)) accounts.set(u, a); }
-  catch { /* first start */ }
+  try { for (const [u, a] of Object.entries(JSON.parse(readSealed(ACCOUNTS_FILE, 'accounts').toString('utf8')))) if (USER_RE.test(u) && validAcct(a)) accounts.set(u, a); }
+  catch (e) { if (e.code !== 'ENOENT') { console.error(`accounts: ${e.message}; refusing to start so the login list is not overwritten`); process.exit(1); } /* first start */ }
 }
 const swanctl = (args) => new Promise((resolve) => {
   if (SWAN_DRY_RUN) { console.log('[dry-run] swanctl', args.join(' ')); return resolve(); }
@@ -325,7 +326,7 @@ function persist() {
     do {
       again = false;
       const atomic = (file, text) => { writeFileSync(`${file}.tmp`, text, { mode: 0o600 }); renameSync(`${file}.tmp`, file); };
-      if (ACCOUNTS_FILE) atomic(ACCOUNTS_FILE, JSON.stringify(Object.fromEntries(accounts)));
+      if (ACCOUNTS_FILE) writeSealed(ACCOUNTS_FILE, JSON.stringify(Object.fromEntries(accounts)), 'accounts');
       if (SWAN_SECRETS) {
         const lines = [...accounts].filter(([, a]) => validAcct(a)).map(([u, a]) => `  eap-${u} {\n    id = ${u}\n    secret = "${a.pass}"\n  }`);
         atomic(SWAN_SECRETS, `# Written by the VEIL node agent. Do not edit.\nsecrets {\n${lines.join('\n')}\n}\n`);
