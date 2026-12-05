@@ -18,7 +18,33 @@ enum KeychainStore {
         set(Data(value.utf8), account: account)
     }
 
+    /// Entries the system VPN reads itself (IKEv2 password) or that hold the inf512 master stay raw;
+    /// everything else is sealed with inf512-v1 (512-bit master, HKDF-SHA-512, AES-256-GCM).
+    private static let rawAccounts: Set<String> = ["ikev2", "inf512-master"]
+
+    private static func master() -> Data {
+        if let m = rawData(account: "inf512-master"), m.count == 64 { return m }
+        let m = Inf512.newMaster()
+        _ = rawSet(m, account: "inf512-master")
+        return m
+    }
+
     static func data(account: String) -> Data? {
+        guard let stored = rawData(account: account) else { return nil }
+        if rawAccounts.contains(account) { return stored }
+        if Inf512.isSealed(stored) { return try? Inf512.open(stored, master: master(), purpose: account) }
+        _ = set(stored, account: account)   // plain value from an older version: seal it now
+        return stored
+    }
+
+    @discardableResult
+    static func set(_ data: Data, account: String) -> Bool {
+        if rawAccounts.contains(account) { return rawSet(data, account: account) }
+        guard let sealed = try? Inf512.seal(data, master: master(), purpose: account) else { return false }
+        return rawSet(sealed, account: account)
+    }
+
+    private static func rawData(account: String) -> Data? {
         var query = base(account)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -32,7 +58,7 @@ enum KeychainStore {
     }
 
     @discardableResult
-    static func set(_ data: Data, account: String) -> Bool {
+    private static func rawSet(_ data: Data, account: String) -> Bool {
         let query = base(account)
         SecItemDelete(query as CFDictionary)
         var add = query
