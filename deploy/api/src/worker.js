@@ -74,6 +74,11 @@ export function makeWorker(openDb = openPostgres, { fetchFn = fetch } = {}) {
       } });
       try {
         const [code, body] = await c.handle(db, req, async () => parseBody(await request.text()));
+        // An upstream_error names no cause; add ours so a misconfigured server is diagnosable
+        // from the response alone (tail/logs need account access the runner may not have).
+        if (code === 502 && body?.error === 'upstream_error' && (dbError || process.env.DEBUG_ERRORS === '1')) {
+          return json(code, { ...body, detail: dbError || 'see logs' });
+        }
         return json(code, body);
       } catch (e) {
         console.error(e.message);
