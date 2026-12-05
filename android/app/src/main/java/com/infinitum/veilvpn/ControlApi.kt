@@ -42,7 +42,7 @@ class ControlApi(context: Context) {
     }
 
     /** The stored session: tied to a Cumulus ID after signing in ([CidSignIn]), otherwise anonymous. */
-    private fun session(): String? = prefs.getString("session", null)
+    private fun session(): String? = SecurePrefs.get(app, prefs, "session")
 
     /** Anyone may use VEIL VPN without signing in: with no session yet, this gets an anonymous one. */
     @Synchronized
@@ -51,7 +51,7 @@ class ControlApi(context: Context) {
         val (code, j) = raw("POST", "/v1/session", JSONObject(), null)
         if (code != 200 || !j.has("token")) throw ApiError(j.optString("error", "session_$code"))
         val token = j.getString("token")
-        prefs.edit().putString("session", token).apply()
+        SecurePrefs.put(app, prefs.edit(), "session", token).apply()
         return token
     }
 
@@ -60,13 +60,13 @@ class ControlApi(context: Context) {
     fun signIn(cidToken: String) {
         val (code, j) = raw("POST", "/v1/session", JSONObject().put("cid_token", cidToken), null)
         if (code != 200) throw ApiError(j.optString("error", "session_$code"))
-        prefs.edit().putString("session", j.getString("token")).remove("pass").remove("pass_exp").apply()
+        SecurePrefs.put(app, prefs.edit(), "session", j.getString("token")).remove("pass").remove("pass_exp").apply()
     }
 
     /** The 24-hour pass earned by watching the start-up ad; tied to this device's session. */
-    fun pass(): String? = prefs.getString("pass", null)?.takeIf { prefs.getLong("pass_exp", 0) > System.currentTimeMillis() + 60_000 }
+    fun pass(): String? = SecurePrefs.get(app, prefs, "pass")?.takeIf { prefs.getLong("pass_exp", 0) > System.currentTimeMillis() + 60_000 }
     fun passExp(): Long = if (pass() != null) prefs.getLong("pass_exp", 0) else 0
-    fun savePass(pass: String, exp: Long) { prefs.edit().putString("pass", pass).putLong("pass_exp", exp).apply() }
+    fun savePass(pass: String, exp: Long) { SecurePrefs.put(app, prefs.edit(), "pass", pass).putLong("pass_exp", exp).apply() }
 
     fun call(method: String, path: String, body: JSONObject? = null, retried: Boolean = false): JSONObject {
         val open = method == "GET" && (path == "/v1/servers" || path == "/v1/pool" || path.startsWith("/v1/ads?"))

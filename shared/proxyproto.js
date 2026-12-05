@@ -538,7 +538,7 @@ export async function writeProvision(opt, paths) {
   let prev = null;
   if (paths.state) {
     try {
-      prev = JSON.parse(readFileSync(paths.state, 'utf8'));
+      prev = JSON.parse((await import('./inf512-fs.js')).readSealed(paths.state, 'xray-state').toString('utf8'));
     } catch (e) {
       if (e.code !== 'ENOENT') throw new Error('xray state is unreadable; refusing to rotate keys');
     }
