@@ -12,8 +12,7 @@ Usage:
   CONTROL_URL=http://127.0.0.1:8787 python ...   # against a local control server
 
 Exit status is 0 only when every server passed. Requirements: see
-script/requirements-verify.txt (`pip install -r` first) and Node.js 22+ for the
-control-API calls.
+script/requirements-verify.txt (`pip install -r` first).
 
 WireGuard is implemented here rather than shelling out to `wg`, because Windows and
 macOS have no wg tool and a userspace check works on any CI runner.
@@ -99,21 +98,11 @@ def initiation(peer_pub: bytes) -> bytes:
     return body
 
 
-# ---------- control API (via Node: Python's TLS stack resets on some Windows hosts) ----------
-API_JS = """
-const a = JSON.parse(require('fs').readFileSync(0, 'utf8'));
-fetch(a.url + a.path, { method: 'POST',
-  headers: { 'content-type': 'application/json', ...(a.token ? { authorization: 'Bearer ' + a.token } : {}) },
-  body: JSON.stringify(a.body) })
-  .then(r => r.text().then(t => process.stdout.write(JSON.stringify({ status: r.status, body: t }))))
-  .catch(e => { process.stdout.write(JSON.stringify({ status: 0, body: String(e.cause?.code || e.message) })); });
-"""
-
 
 def api(path: str, token: str | None = None, body: dict | None = None, tries: int = 6) -> tuple[int, object]:
     payload = json.dumps({"url": API, "path": path, "token": token, "body": body or {}})
     for _ in range(tries):
-        out = subprocess.run(["node", "-e", API_JS], input=payload, capture_output=True, text=True, timeout=90)
+        out = subprocess.run([sys.executable, os.path.join(ROOT, "script", "api-call.py")], input=payload, capture_output=True, text=True, timeout=90)
         try:
             res = json.loads(out.stdout)
             if res["status"]:
