@@ -20,7 +20,9 @@ sudo wg set wg0 listen-port 51820 private-key /etc/wireguard/oracle.key peer "$P
 sudo ip link set up dev wg0
 
 # My initiator sends from the repo; give its ephemeral ~4s before reading the counters.
-python3 script/wg-third-party-check.py 127.0.0.1 51820 "$PUB" || true
+python3 -u script/wg-third-party-check.py 127.0.0.1 51820 "$PUB"
+echo "--- wg show ---"
+sudo wg show wg0
 HS=$(sudo wg show wg0 latest-handshakes | awk '{print $2}')
 RX=$(sudo wg show wg0 transfer | tail -1 | awk '{print $2}')
 echo "latest-handshake=$HS received=$RX"
