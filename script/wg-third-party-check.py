@@ -1,9 +1,10 @@
-"""One-shot third-party check: my WireGuard initiator against demo.wireguard.com.
+"""One-shot WireGuard initiator check.
 
-demo.wireguard.com publishes its server key on its config page and answers handshakes on
-51820-51822. A reply of type 2 proves this file's Noise_IKpsk2 implementation is correct, which
-separates "the verifier is wrong" from "the VEIL nodes' WireGuard is broken" — the two look
-identical when both fail. Run from any network with open UDP egress.
+Default target is demo.wireguard.com, which publishes its interface key but requires the
+initiator's key to be registered first (its /new-peer form) — an unregistered key gets silence,
+which looks identical to a network fault. The local oracle (wg-local-oracle.sh) passes argv[4]
+instead: its own kernel wg0 keypair plus our static private, so no registration round-trip is
+needed and the packet path stays fully local.
 """
 import base64
 import importlib.util
@@ -18,24 +19,31 @@ _vv = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_vv)
 initiation = _vv.initiation
 
-DEMO = (sys.argv[1] if len(sys.argv) > 1 else "172.245.26.38",
-        int(sys.argv[2]) if len(sys.argv) > 2 else 51820)
-# demo.wireguard.com publishes this key in its own client config; the local oracle passes its own.
-KEY = sys.argv[3] if len(sys.argv) > 3 else "HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw="
+host = sys.argv[1] if len(sys.argv) > 1 else "172.245.26.38"
+port = int(sys.argv[2]) if len(sys.argv) > 2 else 51820
+server_pub = sys.argv[3]                       # the interface we dial (mac1/AAD side)
+static_priv_b64 = sys.argv[4] if len(sys.argv) > 4 else None   # our identity, if pre-registered
+
+static = _vv.clamp(__import__("wireguard_tools").WireguardKey(base64.b64decode(static_priv_b64))) \
+    if static_priv_b64 else None
 
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 sock.settimeout(4)
 for attempt in range(4):
-    sock.sendto(initiation(base64.b64decode(KEY)), DEMO)
+    sock.sendto(initiation(base64.b64decode(server_pub), static), (host, port))
     try:
         reply = sock.recv(2048)
     except socket.timeout:
         continue
     kind = struct.unpack("<I", reply[:4])[0]
     if kind == 2:
-        print("PASS: a third-party WireGuard server completed our handshake")
+        print("PASS: real WireGuard completed our handshake")
         sys.exit(0)
-    print(f"a reply came back (type {kind}, {len(reply)} bytes) but not a handshake response")
+    if kind == 3:
+        print("COOKIE REPLY: UDP reachable and mac1 accepted; server under load")
+        sys.exit(2)
+    print(f"reply type {kind}, {len(reply)} bytes")
     sys.exit(2)
-print("FAIL: no UDP reply from demo.wireguard.com either - the network or the initiator is wrong")
+print(f"FAIL: no UDP reply from {host}:{port}"
+      + (" (key not registered with that server?)" if static is None else ""))
 sys.exit(1)
