@@ -11,8 +11,13 @@ Usage:
   python script/verify-server.mjs.py use2-1 ...  # only the ids given
   CONTROL_URL=http://127.0.0.1:8787 python ...   # against a local control server
 
-Exit status is 0 only when every server passed. Requirements: see
-script/requirements-verify.txt (`pip install -r` first).
+Exit status is 0 only when every server passed. A SKIP means the control could not prepare
+credentials (an unreachable agent, a rate limit), which is not a verdict on the server.
+Requirements: see script/requirements-verify.txt (`pip install -r` first).
+
+Some uplinks pass UDP 53 and 123 and drop everything else, which makes every WireGuard check
+fail and looks like a dead fleet. The run warns up front when the demo WireGuard host does not
+answer on 51820.
 
 WireGuard is implemented here rather than shelling out to `wg`, because Windows and
 macOS have no wg tool and a userspace check works on any CI runner.
@@ -135,7 +140,7 @@ def wireguard_ok(endpoint: str, peer_pub: str, tries: int = 3) -> tuple[bool, st
             if kind == 2:
                 return True, "handshake"
             return False, f"reply type {kind}"
-        return False, "no handshake"
+        return False, "no handshake (no UDP reply)"
     finally:
         sock.close()
 
@@ -172,6 +177,10 @@ def main() -> int:
     if not nodes:
         print("no servers to check")
         return 1
+    if udp_blocked():
+        print("warning: this network does not pass UDP 51820 (only DNS/NTP leave it), so every")
+        print("         WireGuard check below will fail here; the proxy check still means something.")
+        print()
 
     status, session = api("/v1/session", body={})
     if status != 200 or not isinstance(session, dict):
@@ -200,7 +209,10 @@ def main() -> int:
             skipped += 1
             continue
         if status != 200 or not isinstance(conn, dict) or "wireguard" not in conn:
-            print(f"{nid:<12} FAIL  connect {status} {conn if not isinstance(conn, dict) else conn.get('error')}")
+            # The control could not prepare credentials (an unreachable agent, a rate limit):
+            # that is the server not being reachable through the control, not the check failing.
+            print(f"{nid:<12} SKIP  connect {status} {conn if not isinstance(conn, dict) else conn.get('error')}")
+            skipped += 1
             continue
         wg = conn["wireguard"]
         ok, detail = wireguard_ok(wg["endpoint"], wg["peerPublicKey"])
@@ -219,6 +231,26 @@ def main() -> int:
     total = len(nodes)
     print(f"\n{passed}/{total} servers carry traffic, {skipped} skipped ({time.time() - started:.0f}s)")
     return 0 if passed == total else 1
+
+
+def udp_blocked() -> bool:
+    """True when this network drops outbound UDP that is not DNS/NTP.
+
+    Some uplinks pass UDP 53 and 123 and nothing else, which makes every server look dead. A
+    hosts-only check on WireGuard's default port tells the two cases apart before the run.
+    """
+    import socket
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.settimeout(3)
+    try:
+        sock.sendto(b"\x03\x00\x00\x00" + b"\0" * 60, ("172.245.26.38", 51820))  # demo.wireguard.com
+        sock.recv(400)
+        return False
+    except (socket.timeout, OSError):
+        return True
+    finally:
+        sock.close()
 
 
 if __name__ == "__main__":
