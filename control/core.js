@@ -596,7 +596,10 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     } catch (e) {
       if (e instanceof HttpError) return [e.code, { error: e.message }];
       log.error(e.message);
-      return [502, { error: 'upstream_error' }];
+      // With DEBUG_ERRORS the cause rides in the body: tail/logs need account access a runner
+      // may not have. The message is ours (a driver or agent error), never user data.
+      const detail = process.env.DEBUG_ERRORS === '1' ? { detail: e.message } : {};
+      return [502, { error: 'upstream_error', ...detail }];
     }
   }
 
