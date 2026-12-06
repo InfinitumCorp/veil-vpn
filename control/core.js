@@ -22,6 +22,7 @@ import { randomBytes, createHash, createHmac } from 'node:crypto';
 import { sign, verify } from '../shared/token.js';
 import { modesOf, clientBundle, serviceBlocks, PROXY_MODES, responseKey, issues } from '../shared/proxyproto.js';
 import { createFraud } from './fraud.js';
+import { createAtRest } from './atrest.js';
 import { RATE_PER_MIN, MAX_MIN, REF_PRICE, split, memberShare } from '../shared/economics.js';
 
 export class HttpError extends Error { constructor(code, msg) { super(msg); this.code = code; } }
@@ -72,7 +73,10 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
   const PASS_REQUIRED = env('PASS_REQUIRED', DEV ? '0' : '1') === '1';
   const PASS_AD_MS = Math.max(1, Number(env('PASS_AD_SECONDS', '15'))) * 1000;
   const PASS_MS = Math.max(1, Number(env('PASS_HOURS', '24'))) * 3_600_000;
-  const fraud =createFraud({ secret: TOKEN_SECRET, maxMinutes: MAX_MIN, env });
+  const fraud = createFraud({ secret: TOKEN_SECRET, maxMinutes: MAX_MIN, env });
+  // inf512-v1 at-rest encryption (wallets). Without INF512_MASTER_KEY this is a pass-through
+  // and behaviour is exactly what it was before -- see SECURITY-ENCRYPTION.md.
+  const atrest = createAtRest({ env });
 
   // ---------- memory-only state (per process / per Worker isolate) ----------
   const health = new Map(NODES.map((n) => [n.id, { up: false, load: 0, checked: 0 }]));
@@ -125,7 +129,7 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
   async function auth(db, req) {
     const m = /^Bearer ([A-Za-z0-9_-]{16,64})\.([A-Za-z0-9_-]{32,64})$/.exec(req.header('authorization') || '');
     if (!m) fail(401, 'unauthorized');
-    const s = await db.get('SELECT id, key_hash, wallet, device_hash, account, premium_until FROM sessions WHERE id = ?', m[1]);
+    const s = await db.get('SELECT id, key_hash, wallet, wallet_tag, device_hash, account, premium_until FROM sessions WHERE id = ?', m[1]);
     if (!s || s.key_hash !== hash(m[2])) fail(401, 'unauthorized');
     if (CID_REQUIRED && !s.account) fail(401, 'sign_in_required');
     await fraud.observe(db, req, s);
@@ -211,9 +215,11 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     const life = num((await db.get(`SELECT COALESCE(SUM(base_veil + pool_veil), 0) AS v FROM payouts WHERE ${scope}`, key)).v);
     const base = t.minutes * RATE_PER_MIN;
     const c = await db.get('SELECT node, mode, exp FROM conns WHERE sid = ?', s.id);
+    // The stored wallet is an inf512-v1 envelope when a master key is set; the member sees the address.
+    const wallet = s.wallet ? atrest.openWallet(s.id, s.wallet) : null;
     return {
       today: { minutes: t.minutes, maxMinutes: MAX_MIN, veil: base },
-      pending: base + acc, claimable: acc, lifetime: life + base, wallet: s.wallet ?? null,
+      pending: base + acc, claimable: acc, lifetime: life + base, wallet: wallet ?? null,
       connection: c && num(c.exp) > Date.now() ? { node: c.node, mode: c.mode, exp: num(c.exp) } : null,
       hold: hold.get(s.id) || null,
       signedIn: !!s.account,
@@ -297,9 +303,18 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       await db.run('INSERT INTO sessions (id, key_hash, created, account, premium_until) VALUES (?, ?, ?, ?, ?)', id, hash(key), day(), account, premium);
       // Signing in again after buying (or cancelling) Premium updates every device of this person.
       if (account) await db.run('UPDATE sessions SET premium_until = ? WHERE account = ?', premium, account);
-      // A wallet already linked on another of this person's devices applies here too.
-      const w = account && await db.get('SELECT wallet FROM sessions WHERE account = ? AND wallet IS NOT NULL LIMIT 1', account);
-      if (w) await db.run('UPDATE sessions SET wallet = ? WHERE id = ?', w.wallet, id);
+      // A wallet already linked on another of this person's devices applies here too: copy the
+      // lookup tag for matching and store a fresh envelope bound to THIS session id.
+      const w = account && await db.get('SELECT wallet_tag FROM sessions WHERE account = ? AND wallet IS NOT NULL LIMIT 1', account);
+      if (w && w.wallet_tag != null) {
+        // Re-seal under the new sid via any sibling session's plaintext view is impossible here
+        // without the address; instead read the oldest envelope and re-bind it.
+        const src = await db.get('SELECT id, wallet FROM sessions WHERE account = ? AND wallet IS NOT NULL ORDER BY created LIMIT 1', account);
+        if (src?.wallet) {
+          const addr = atrest.openWallet(src.id, src.wallet);
+          await db.run('UPDATE sessions SET wallet = ?, wallet_tag = ? WHERE id = ?', atrest.sealWallet(id, addr), w.wallet_tag, id);
+        }
+      }
       await fraud.observe(db, req, { id, device_hash: null });
       return { token: `${id}.${key}`, signedIn: !!account, premium: premium > Date.now() };
     },
@@ -456,10 +471,18 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       const s = await auth(db, req);
       const w = body.address == null ? null : String(body.address);
       if (w !== null && !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(w)) fail(400, 'bad_solana_address');
-      const wb = await fraud.walletBlock(db, s, w); if (wb) fail(409, wb);
+      const tag = w === null ? null : atrest.walletTag(w);
+      const wb = await fraud.walletBlock(db, s, tag); if (wb) fail(409, wb);
       // One wallet per person: it applies to every device signed in with the same Cumulus ID.
-      if (s.account) await db.run('UPDATE sessions SET wallet = ? WHERE account = ?', w, s.account);
-      else await db.run('UPDATE sessions SET wallet = ? WHERE id = ?', w, s.id);
+      // Stored as an inf512-v1 envelope bound to each session's id, plus a keyed tag for matching.
+      if (w === null) {
+        await db.run('UPDATE sessions SET wallet = NULL, wallet_tag = NULL WHERE ' + (s.account ? 'account = ?' : 'id = ?'), s.account ?? s.id);
+      } else if (s.account) {
+        const ids = (await db.all('SELECT id FROM sessions WHERE account = ?', s.account)).map((r) => r.id);
+        for (const id of ids) await db.run('UPDATE sessions SET wallet = ?, wallet_tag = ? WHERE id = ?', atrest.sealWallet(id, w), tag, id);
+      } else {
+        await db.run('UPDATE sessions SET wallet = ?, wallet_tag = ? WHERE id = ?', atrest.sealWallet(s.id, w), tag, s.id);
+      }
       return me(db, { ...s, wallet: w });
     },
 
@@ -468,7 +491,11 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       const s = await auth(db, req);
       if (!s.wallet) fail(400, 'no_wallet');
       const [scope, key] = mine(s);
-      const r = await db.run(`UPDATE payouts SET status = 'queued', wallet = ? WHERE ${scope} AND status = 'accrued'`, s.wallet, key);
+      // The settlement queue only groups by wallet; each payout row carries an envelope the
+      // settlement job can open with this session's (or account's) id as its info binding.
+      const stored = atrest.sealPayoutBatch(s.account || s.id, atrest.openWallet(s.id, s.wallet));
+      const r = await db.run(`UPDATE payouts SET status = 'queued', wallet = ?, wallet_tag = ? WHERE ${scope} AND status = 'accrued'`,
+        stored, atrest.walletTag(atrest.openWallet(s.id, s.wallet)), key);
       return { queued: r.changes, ...(await me(db, s)) };
     },
 
@@ -543,9 +570,18 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
 
     'GET /admin/settlement-queue': async (db, req) => {
       admin(req);
-      const queue = await db.all(`SELECT wallet, ROUND(SUM(base_veil + pool_veil), 6) AS veil, COUNT(*) AS epochs
-        FROM payouts WHERE status = 'queued' GROUP BY wallet`);
-      return { queue: queue.map((r) => ({ wallet: r.wallet, veil: num(r.veil), epochs: num(r.epochs) })) };
+      // Group by the keyed wallet tag (stable across rows); each group carries one sample
+      // envelope plus its info binding so the settlement job can recover the address.
+      const queue = await db.all(`SELECT p.wallet_tag AS tag, MIN(p.wallet) AS sample,
+        (SELECT sid FROM payouts q WHERE q.wallet_tag = p.wallet_tag AND q.status = 'queued' LIMIT 1) AS sampleSid,
+        ROUND(SUM(p.base_veil + p.pool_veil), 6) AS veil, COUNT(*) AS epochs
+        FROM payouts p WHERE p.status = 'queued' GROUP BY p.wallet_tag`);
+      return {
+        queue: queue.map((r) => ({
+          wallet: r.tag ? atrest.openPayout(r.sampleSid, r.sample) : null,
+          veil: num(r.veil), epochs: num(r.epochs),
+        })),
+      };
     },
   };
 
@@ -564,7 +600,7 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     }
   }
 
-  return { handle, closeEpoch, pollHealth, sweep, fraud, health };
+  return { handle, closeEpoch, pollHealth, sweep, fraud, health, atrest };
 }
 
 // Parses a JSON body of at most 16 KB.

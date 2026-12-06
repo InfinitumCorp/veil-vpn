@@ -55,7 +55,7 @@ export function createFraud({ secret, maxMinutes, env }) {
 
   // Why this session may not earn right now, or null. Checked before each rewarded minute.
   async function earnBlock(db, req, s, today) {
-    const cur = await db.get('SELECT device_hash, wallet, flags, account FROM sessions WHERE id = ?', s.id);
+    const cur = await db.get('SELECT device_hash, wallet_tag, flags, account FROM sessions WHERE id = ?', s.id);
     if (flagsOf(cur).some((f) => FLAG_BLOCKS.has(f))) return 'under_review';
     if (!cur.device_hash) return 'device_unverified';
     // One earning session per device per day (a new session on the same device is a duplicate account).
@@ -68,10 +68,11 @@ export function createFraud({ secret, maxMinutes, env }) {
         WHERE s.account = ? AND u.day = ?`, cur.account, today)).m;
       if (Number(a) >= maxMinutes) return 'daily_limit';
     }
-    // Sessions sharing one wallet share one daily limit.
-    if (cur.wallet) {
+    // Sessions sharing one wallet share one daily limit. Matched on wallet_tag, a keyed hash:
+    // stored wallets are inf512-v1 envelopes when a master key is configured (see SECURITY-ENCRYPTION.md).
+    if (cur.wallet_tag) {
       const w = (await db.get(`SELECT COALESCE(SUM(u.minutes), 0) AS m FROM usage u JOIN sessions s ON s.id = u.sid
-        WHERE s.wallet = ? AND u.day = ?`, cur.wallet, today)).m;
+        WHERE s.wallet_tag = ? AND u.day = ?`, cur.wallet_tag, today)).m;
       if (Number(w) >= maxMinutes) return 'daily_limit';
     }
     // At most netMax earning sessions per network per day (stops farms of many sessions on one line).
@@ -97,16 +98,18 @@ export function createFraud({ secret, maxMinutes, env }) {
   }
 
   // Linking a wallet already used by walletMax other people (a Cumulus ID, or one unsigned session) is refused.
-  async function walletBlock(db, s, wallet) {
-    if (!wallet) return null;
-    const c = (await db.get('SELECT COUNT(DISTINCT COALESCE(account, id)) AS c FROM sessions WHERE wallet = ? AND COALESCE(account, id) != ?', wallet, s.account || s.id)).c;
+  // `wallet` arrives as the keyed lookup tag from core.js (see SECURITY-ENCRYPTION.md).
+  async function walletBlock(db, s, walletTag) {
+    if (!walletTag) return null;
+    const c = (await db.get('SELECT COUNT(DISTINCT COALESCE(account, id)) AS c FROM sessions WHERE wallet_tag = ? AND COALESCE(account, id) != ?', walletTag, s.account || s.id)).c;
     return Number(c) >= cfg.walletMax ? 'wallet_in_use' : null;
   }
 
   // Epoch payout rows: minutes are capped at maxMinutes per device, per Cumulus ID and per wallet across all their
   // sessions (scaled down evenly), and flagged sessions are paid into 'held' for admin review.
+  // Wallet grouping uses wallet_tag -- the stored wallet itself is an envelope when encrypted.
   async function epochRows(db, d) {
-    const rows = await db.all(`SELECT u.sid, u.minutes, s.device_hash AS device, s.account, s.wallet, COALESCE(s.flags, '') AS flags
+    const rows = await db.all(`SELECT u.sid, u.minutes, s.device_hash AS device, s.account, s.wallet_tag AS wallet, COALESCE(s.flags, '') AS flags
       FROM usage u LEFT JOIN sessions s ON s.id = u.sid WHERE u.day = ? AND u.minutes > 0`, d);
     const factor = new Map(rows.map((r) => [r.sid, 1]));
     for (const key of ['device', 'account', 'wallet']) {

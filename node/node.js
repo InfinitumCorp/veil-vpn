@@ -16,6 +16,7 @@ import dgram from 'node:dgram';
 import dns from 'node:dns/promises';
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { timingSafeEqual } from 'node:crypto';
+import { sealXts, openXts } from '../third_party/inf512-v1/dist/index.js';
 import { execFile } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { verify } from '../shared/token.js';
@@ -63,6 +64,18 @@ const ACCOUNTS_FILE = env('ACCOUNTS_FILE', '');              // e.g. /var/lib/ve
 const SWAN_SECRETS = env('SWAN_SECRETS', '');                // e.g. /etc/swanctl/conf.d/veil-secrets.conf; empty = no IKEv2
 const SWAN_DRY_RUN = env('SWAN_DRY_RUN', WG_DRY_RUN ? '1' : '') === '1';
 const HOOK_PORT = Number(env('HOOK_PORT', 9102));            // 127.0.0.1 only: OpenVPN and strongSwan scripts
+// inf512-v1 at-rest encryption for ACCOUNTS_FILE (IKEv2 / OpenVPN login passwords): with
+// INF512_MASTER_KEY set the file is one AES-256-XTS + HMAC-SHA-512 envelope instead of JSON
+// (see SECURITY-ENCRYPTION.md). Without it nothing changes: plaintext JSON, as before.
+const INF512_MASTER = (() => {
+  const raw = env('INF512_MASTER_KEY', '');
+  if (!raw) return null;
+  const buf = /^[0-9a-fA-F]{128}$/.test(raw) ? Buffer.from(raw, 'hex')
+    : Buffer.from(raw.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+  if (buf.length !== 64) { console.error('INF512_MASTER_KEY must be 64 bytes as hex or base64'); process.exit(1); }
+  return new Uint8Array(buf);
+})();
+const ACCOUNTS_INFO = `inf512-v1|veil-vpn|node-accounts|${env('NODE_ID', 'local-dev')}`;
 for (const [k, v] of Object.entries({ TOKEN_SECRET, AGENT_SECRET })) {
   if (v.length < 24) { console.error(`${k} must be set to at least 24 characters`); process.exit(1); }
 }
@@ -332,15 +345,38 @@ const TUN_RE = /^10\.(66|67|68|69|70)\.\d{1,3}\.\d{1,3}$/;
 const accounts = new Map();   // user -> { pass, live, manual, tor, block }
 const bound = new Map();      // tunnel IP -> user (IKEv2 / OpenVPN clients that are up now)
 const validAcct = (a, now = Date.now()) => !!a && Math.max(a.live, a.manual) > now;
+// The accounts file: either one inf512-v1 XTS+HMAC envelope (base64) holding the JSON, or —
+// written before a master key was configured — legacy plaintext JSON. Both read back fine.
+const loadAccountsFile = () => {
+  const text = readFileSync(ACCOUNTS_FILE, 'utf8');
+  let json = text;
+  try {
+    const raw = Buffer.from(text.trim(), 'base64');
+    const head = raw.subarray(0, 4);
+    if (head.length === 4 && head[0] === 0x49 && head[1] === 0x4e && head[2] === 0x46 && head[3] === 0x35 && INF512_MASTER) {
+      json = Buffer.from(openXts(INF512_MASTER, ACCOUNTS_INFO, new Uint8Array(raw))).toString();
+    }
+  } catch { /* not an envelope: fall through to plaintext JSON */ }
+  return JSON.parse(json);
+};
 if (ACCOUNTS_FILE) {
-  try { for (const [u, a] of Object.entries(JSON.parse(readFileSync(ACCOUNTS_FILE, 'utf8')))) if (USER_RE.test(u) && validAcct(a)) accounts.set(u, a); }
-  catch { /* first start */ }
+  try {
+    for (const [u, a] of Object.entries(loadAccountsFile())) if (USER_RE.test(u) && validAcct(a)) accounts.set(u, a);
+  } catch { /* first start */ }
 }
 const swanctl = (args) => new Promise((resolve) => {
   if (SWAN_DRY_RUN) { console.log('[dry-run] swanctl', args.join(' ')); return resolve(); }
   execFile('swanctl', args, { timeout: 10_000 }, () => resolve());
 });
 let saving = null, again = false;
+// ACCOUNTS_FILE content. With a master key: one base64 XTS+HMAC envelope of the JSON
+// (tweak 0 -- the file is rewritten whole, never in place). Without: plain JSON, unchanged.
+function accountsJson(obj) {
+  const json = JSON.stringify(obj);
+  if (!INF512_MASTER) return json;
+  const tweak = new Uint8Array(16);
+  return Buffer.from(sealXts(INF512_MASTER, ACCOUNTS_INFO, new Uint8Array(Buffer.from(json)), tweak)).toString('base64') + '\n';
+}
 // Writes the login list (so a node restart keeps it) and the strongSwan EAP secrets, then reloads them.
 function persist() {
   if (saving) { again = true; return saving; }
@@ -348,7 +384,7 @@ function persist() {
     do {
       again = false;
       const atomic = (file, text) => { writeFileSync(`${file}.tmp`, text, { mode: 0o600 }); renameSync(`${file}.tmp`, file); };
-      if (ACCOUNTS_FILE) atomic(ACCOUNTS_FILE, JSON.stringify(Object.fromEntries(accounts)));
+      if (ACCOUNTS_FILE) atomic(ACCOUNTS_FILE, accountsJson(Object.fromEntries(accounts)));
       if (SWAN_SECRETS) {
         const lines = [...accounts].filter(([, a]) => validAcct(a)).map(([u, a]) => `  eap-${u} {\n    id = ${u}\n    secret = "${a.pass}"\n  }`);
         atomic(SWAN_SECRETS, `# Written by the VEIL node agent. Do not edit.\nsecrets {\n${lines.join('\n')}\n}\n`);
