@@ -71,6 +71,14 @@ def mac(key: bytes, data: bytes) -> bytes:
     return hashlib.blake2s(data, digest_size=16, key=key).digest()
 
 
+def HMAC(key: bytes, *inputs: bytes) -> bytes:
+    """HMAC-BLAKE2s over the concatenated inputs (wireguard-go noise-helpers.go HMAC1/2)."""
+    mac = _hmac.new(key, b"", hashlib.blake2s)
+    for x in inputs:
+        mac.update(x)
+    return mac.digest()
+
+
 def kdf(key: bytes, data: bytes, n: int) -> bytes:
     """WireGuard's HKDF (RFC 5869 over BLAKE2s), verified against wireguard-go's
     device/kdf_test.go official vectors:
