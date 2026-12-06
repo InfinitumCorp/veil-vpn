@@ -72,10 +72,17 @@ def mac(key: bytes, data: bytes) -> bytes:
 
 
 def kdf(key: bytes, data: bytes, n: int) -> bytes:
-    out, t, i = b"", b"", 1
+    """WireGuard's HKDF (RFC 5869 over BLAKE2s), verified against wireguard-go's
+    device/kdf_test.go official vectors:
+      prk = HMAC(key, data)
+      t_i = HMAC(prk, t_(i-1) || counter)   # counter starts at 1; t_0 is empty
+    """
+    prk = HMAC(key, data)
+    out = prev = b""
+    i = 1
     while len(out) < n:
-        t = _hmac.new(key, t + data + bytes([i]), hashlib.blake2s).digest()
-        out += t
+        prev = HMAC(prk, prev, bytes([i]))
+        out += prev
         i += 1
     return out[:n]
 
