@@ -86,10 +86,15 @@ def clamp(key: WireguardKey) -> WireguardKey:
 def initiation(peer_pub: bytes) -> bytes:
     """A complete 148-byte message_initiation."""
     static, eph = clamp(WireguardKey.generate()), clamp(WireguardKey.generate())
-    h = H(H(CONSTRUCTION), IDENTIFIER, peer_pub)
+    # InitialChainKey = H(CONSTRUCTION); InitialHash = H(InitialChainKey, IDENTIFIER);
+    # mixHash(remoteStatic) wraps yet another hash: h = H(H(H(C,I), peer_pub)). Each mixHash is
+    # its own hash round - they must not be flattened into one call.
+    c = H(CONSTRUCTION)
+    h = H(c, IDENTIFIER)
+    h = H(h, peer_pub)
     # mixKey(dst, c, data) = KDF1(dst, key=c, input=data): the chain key is the HMAC *key*,
     # `data` alone is the message. (wireguard-go noise-protocol.go, CreateMessageInitiation.)
-    c = kdf(H(CONSTRUCTION), eph.public_key().keydata, 32)
+    c = kdf(c, eph.public_key().keydata, 32)
     h = H(h, eph.public_key().keydata)
     ck = kdf(c, curve25519.curve25519(peer_pub, eph.keydata), 64)
     c, k = ck[:32], ck[32:]
