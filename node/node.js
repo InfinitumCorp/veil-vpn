@@ -362,6 +362,7 @@ const nft = (op, ip) => new Promise((resolve) => {
 });
 const KEY_RE = /^[A-Za-z0-9+/]{43}=$/;
 const IP_RE = /^10\.(66|70)\.\d{1,3}\.\d{1,3}$/;
+const peerKeys = new Set(); // distinct WireGuard public keys, so re-adding a peer does not inflate load
 let peers = 0;
 const agentJson = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
 const agentHandler = async (req, res) => {
@@ -379,14 +380,14 @@ const agentHandler = async (req, res) => {
       await run(['set', iface, 'peer', body.publicKey, 'allowed-ips', `${body.ip}/32`], tool);
       await nft(body.tor === true ? 'add' : 'delete', body.ip);
       if (body.block === false) unblocked.add(body.ip); else unblocked.delete(body.ip);
-      peers++; return agentJson(res, 200, { ok: true, tor: body.tor === true });
+      peerKeys.add(body.publicKey); peers = peerKeys.size; return agentJson(res, 200, { ok: true, tor: body.tor === true });
     }
     if (req.method === 'POST' && req.url === '/peers/remove') {
       if (!KEY_RE.test(body.publicKey || '')) return agentJson(res, 400, { error: 'bad_input' });
       const [iface, tool] = IP_RE.test(body.ip || '') ? peerIface(body.ip) : [WG_IFACE, 'wg'];
       await run(['set', iface, 'peer', body.publicKey, 'remove'], tool);
       if (IP_RE.test(body.ip || '')) { await nft('delete', body.ip); unblocked.delete(body.ip); }
-      peers = Math.max(0, peers - 1); return agentJson(res, 200, { ok: true });
+      peerKeys.delete(body.publicKey); peers = peerKeys.size; return agentJson(res, 200, { ok: true });
     }
     // IKEv2 / OpenVPN login for one session. Settings changes apply at once to tunnels already up.
     if (req.method === 'POST' && req.url === '/accounts') {
