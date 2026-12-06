@@ -219,3 +219,31 @@ test('wireguard connect: concurrent devices get distinct addresses; rejected pee
   assert.notEqual(c, 200);
   assert.equal(raw.prepare('SELECT COUNT(*) AS n FROM wg_peers').get().n, 4);
 });
+
+test('disconnect: removes the connection and WireGuard peer on the node, frees the address, ends heartbeats', async () => {
+  const WG_NODE = { ...NODES[0], wg: { publicKey: Buffer.alloc(32, 7).toString('base64'), endpoint: '203.0.113.5:51820', dns: '10.66.0.1' } };
+  const removed = [];
+  const fetchFn = async (url, init) => {
+    const path = new URL(url).pathname;
+    if (path === '/peers/remove') removed.push(JSON.parse(init.body));
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { call, session, raw } = setup({}, { nodes: [WG_NODE], fetchFn });
+  const s = await session('f'.repeat(20));
+  const opts = { token: s.token, device: s.device, ip: s.ip };
+  const pub = Buffer.alloc(32, 21).toString('base64');
+  const [cc, conn] = await call('POST', '/v1/connect', { ...opts, body: { server: 'n1', mode: 'wireguard', publicKey: pub } });
+  assert.equal(cc, 200);
+  assert.equal(raw.prepare('SELECT COUNT(*) AS n FROM wg_peers').get().n, 1);
+  const [dc] = await call('POST', '/v1/disconnect', opts);
+  assert.equal(dc, 200);
+  assert.equal(raw.prepare('SELECT COUNT(*) AS n FROM wg_peers').get().n, 0);
+  assert.equal(raw.prepare('SELECT COUNT(*) AS n FROM conns').get().n, 0);
+  assert.equal(removed.length, 1);
+  assert.equal(removed[0].publicKey, pub);
+  assert.ok(String(removed[0].ip).startsWith(conn.wireguard.address.split('/')[0]));
+  assert.equal((await call('POST', '/v1/heartbeat', { ...opts, body: { active: true } }))[0], 409);
+  // Disconnecting again is harmless.
+  assert.equal((await call('POST', '/v1/disconnect', opts))[0], 200);
+  assert.equal(removed.length, 1);
+});
