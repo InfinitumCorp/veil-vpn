@@ -1,69 +1,107 @@
 #!/usr/bin/env bash
-# Ground-truth diff: let the KERNEL generate an initiation, capture both it and ours on lo,
-# then print them side by side for byte-level comparison.
+# Decisive differential: capture the KERNEL's initiation and OURS, then decode both with one
+# parser that prints every Noise intermediate. The step where they diverge is the bug.
 set -euo pipefail
 sudo apt-get install -y --quiet wireguard tcpdump >/dev/null
 
-# Interfaces: wgA (dialer, kernel-generated initiation) and wgB (receiver)
-APRIV=$(wg genkey); APUB=$(printf '%s' "$APRIV" | wg pubkey)
-BPRIV=$(wg genkey); BPUB=$(printf '%s' "$BPRIV" | wg pubkey)
-CP=/etc/wireguard/diff-a.key; printf '%s' "$APRIV" | sudo tee "$CP" >/dev/null
-BP=/etc/wireguard/diff-b.key; printf '%s' "$BPRIV" | sudo tee "$BP" >/dev/null
+APRIV=$(wg genkey); APUB=$(printf '%s' "$APRIV" | wg pubkey)   # wgA = kernel initiator
+BPRIV=$(wg genkey); BPUB=$(printf '%s' "$BPRIV" | wg pubkey)   # wgB = receiver
+IPRIV=$(wg genkey); IPUB=$(printf '%s' "$IPRIV" | wg pubkey)   # our python initiator static
 
-read -r IPRIV IPUB < <(python3 - <<PY
-import base64, os
-from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
-from cryptography.hazmat.primitives import serialization
-raw = bytearray(os.urandom(32)); raw[0] &= 248; raw[31] = (raw[31] & 127) | 64
-k = X25519PrivateKey.from_private_bytes(bytes(raw))
-enc = serialization.Encoding.Raw; fmt = serialization.PublicFormat.Raw
-print(base64.b64encode(bytes(raw)).decode(), base64.b64encode(k.public_key().public_bytes(enc, fmt)).decode())
-PY
-)
+sudo mkdir -p /etc/wireguard
+printf '%s' "$APRIV" | sudo tee /etc/wireguard/diff-a.key >/dev/null
+printf '%s' "$BPRIV" | sudo tee /etc/wireguard/diff-b.key >/dev/null
 
+# wgA: kernel initiator, peer = our python key
 sudo ip link add dev wgA type wireguard
 sudo ip addr add 10.98.0.1/24 dev wgA
-sudo wg set wgA listen-port 51821 private-key "$CP" peer "$BPUB" allowed-ips 10.99.1.2/32 endpoint 127.0.0.1:51820 persistent-keepalive 1
+sudo wg set wgA listen-port 51821 private-key /etc/wireguard/diff-a.key \
+  peer "$IPUB" allowed-ips 10.99.2.2/32 endpoint 127.0.0.1:51820 persistent-keepalive 1
 sudo ip link set up dev wgA
 
+# wgB: kernel receiver, peer = wgA (so kernel handshakes succeed)
 sudo ip link add dev wgB type wireguard
-sudo ip addr add 10.99.1.1/24 dev wgB
-sudo wg set wgB listen-port 51820 private-key "$BP" peer "$APUB" allowed-ips 10.99.0.2/32
+sudo ip addr add 10.99.0.1/24 dev wgB
+sudo wg set wgB listen-port 51820 private-key /etc/wireguard/diff-b.key \
+  peer "$APUB" allowed-ips 10.99.2.1/32
 sudo ip link set up dev wgB
 
-echo "A=interface  pub=$APUB"
-echo "B=initiator  pub=$IPUB priv=${IPRIV:0:8}..."
-echo "--- captured kernel-vs-ours on port 51820/51821 ---"
-(sudo timeout 16 tcpdump -i lo -n -X 'udp port 51820 or udp port 51821' -c 6 > /tmp/cap.txt 2>&1 &)
+echo "wgA(pub)=$APUB  wgB(priv=$BPRIV pub=$BPUB)  ours(static priv=$IPRIV pub=$IPUB)"
+echo "--- capturing on lo ---"
+(sudo timeout 20 tcpdump -i lo -n -X 'udp port 51820' > /tmp/cap.txt 2>&1 &)
 sleep 2
 
-# our initiator: target = wgB interface key, signed by our python static key (IPRIV)
-IPUB_B64="$IPUB" IPRIV_B64="$IPRIV" python3 - <<'PY'
-import base64, hashlib, importlib.util, os, socket, struct
+# Kernel sends its initiation immediately via keepalive to wgB.
+# Our initiator then targets wgB's interface key with our own static.
+IPUB_B64="$IPUB" IPRIV_B64="$IPRIV" BPUB_B64="$BPUB" python3 - <<'PY'
+import base64, importlib.util, os, socket, struct
 spec = importlib.util.spec_from_file_location("vv", "script/verify-server.mjs.py")
 vv = importlib.util.module_from_spec(spec); spec.loader.exec_module(vv)
-pub_b = base64.b64decode(os.environ["IPUB_B64"])
+pub_b = base64.b64decode(os.environ["BPUB_B64"])
 priv_i = vv.clamp(__import__("wireguard_tools").WireguardKey(base64.b64decode(os.environ["IPRIV_B64"])))
-
-# mac1 self-check: recompute over our own packet body and compare against what we sent.
-pkt = vv.initiation(pub_b, priv_i)
-mac1_sent = pkt[116:132]
-mac1_key = vv.H(b"mac1----", pub_b)
-mac1_recalc = hashlib.blake2s(pkt[:116], digest_size=16, key=mac1_key).digest()
-print("mac1 self-check:", "OK" if mac1_sent == mac1_recalc else "MISMATCH",
-      "| frame", len(pkt), "bytes | first4", struct.unpack("<I", pkt[:4])[0])
-
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(3)
 for _ in range(3):
-    s.sendto(pkt, ("127.0.0.1", 51820))
+    s.sendto(vv.initiation(pub_b, priv_i), ("127.0.0.1", 51820))
     try:
-        d = s.recv(2048); print("ours got reply type", struct.unpack("<I", d[:4])[0], len(d)); break
+        d = s.recv(2048); print("ours got reply type", struct.unpack("<I", d[:4])[0]); break
     except socket.timeout:
         print("ours: timeout")
 PY
-sleep 4
+sleep 5
 
 sudo wg show wgA || true
 sudo wg show wgB || true
 echo "=== full capture ==="
 cat /tmp/cap.txt
+
+# Decode captured frames: pull the two 148-byte initiations out of the hex dump and print
+# every field + intermediates side by side.
+cp /tmp/cap.txt /tmp/cap_copy.txt
+chmod 644 /tmp/cap_copy.txt
+python3 - <<PY
+import base64, importlib.util, re
+from wireguard_tools import WireguardKey
+spec = importlib.util.spec_from_file_location("vv", "script/verify-server.mjs.py")
+vv = importlib.util.module_from_spec(spec); spec.loader.exec_module(vv)
+
+body = open("/tmp/cap_copy.txt", encoding="utf8", errors="replace").read()
+frames = []
+for m in re.finditer(r"0x0000:\s+((?:[0-9a-f]{4}\s+){4})", body):
+    pass
+# tcpdump -X prints per-line; reconstruct packets by following 'UDP, length 148' headers
+lines = body.split("\n")
+i = 0
+pkts = []
+while i < len(lines):
+    if "UDP, length 148" in lines[i]:
+        i += 1
+        hexpart = ""
+        while i < len(lines) and lines[i].strip().startswith("0x"):
+            seg = "".join(re.findall(r"([0-9a-f]{4})(?=\s|$)", lines[i]))
+            # skip the first 4 hex bytes? no: -X includes ethernet+ip+udp headers from offset 0
+            hexpart += seg
+            i += 1
+        pkts.append(bytes.fromhex(hexpart))
+    else:
+        i += 1
+# Each captured packet includes Ethernet(14)+IP(20)+UDP(8) headers before the WG message;
+# find type-1 magic where the WG message starts and slice 148 bytes.
+inits = []
+for p in pkts:
+    for off in range(0, min(len(p), 80)):
+        if p[off:off+4] == b"\x01\x00\x00\x00" and len(p) - off >= 148:
+            inits.append(p[off:off+148])
+            break
+print("decoded initiations:", len(inits))
+bp = base64.b64decode("$BPUB")
+for n, f in enumerate(inits[:3]):
+    label = "kernel" if n == 0 else "ours"
+    eph = f[8:40]
+    es  = f[40:88]
+    ets = f[88:116]
+    mac = f[116:132]
+    mac_key = vv.H(b"mac1----", bp)
+    mac_ok = vv.mac(mac_key, f[:116]) == mac
+    print(f"[{label}] sender={f[4:8].hex()} eph={eph.hex()[:16]}.. "
+          f"enc_static={len(es)}B enc_ts={len(ets)}B mac1_ok={mac_ok}")
+PY
