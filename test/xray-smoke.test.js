@@ -16,6 +16,8 @@ const dir = mkdtempSync(path.join(tmpdir(), 'veil-xray-smoke-'));
 const procs = [];
 const closers = [];
 let bin = '';
+// The downloader fetches the Linux build and needs /tmp + python3; on Windows run only with XRAY_BIN set.
+const skip = process.platform === 'win32' && !process.env.XRAY_BIN ? 'needs a Linux Xray binary (set XRAY_BIN)' : false;
 
 function waitPort(port, host = '127.0.0.1') {
   return new Promise((resolve, reject) => {
@@ -74,6 +76,7 @@ async function curlVia(cfg, label, socks, targetUrl) {
 }
 
 before(async () => {
+  if (skip) return;
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-keyout', path.join(dir, 'key.pem'), '-out', path.join(dir, 'cert.pem'), '-days', '1', '-nodes', '-subj', '/CN=vpn.veil-test.example']);
   bin = await xrayBin();
   const prod = materialize({ vless: true, shadowsocks: true, ws: true, domain: 'vpn.example', sni: 'vpn.example' });
@@ -112,7 +115,7 @@ after(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-test('traffic passes over VLESS Reality, Shadowsocks-2022 and WebSocket', { timeout: 120_000 }, async () => {
+test('traffic passes over VLESS Reality, Shadowsocks-2022 and WebSocket', { timeout: 120_000, skip }, async () => {
   const { node } = globalThis.__veilSmoke;
   const url = 'https://example.com/';
   const ok = (body) => { assert.match(body, /html/i); };
