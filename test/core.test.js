@@ -247,3 +247,31 @@ test('disconnect: removes the connection and WireGuard peer on the node, frees t
   assert.equal((await call('POST', '/v1/disconnect', opts))[0], 200);
   assert.equal(removed.length, 1);
 });
+
+test('amneziawg connect: own address pool, obfuscation params returned, same key moving from wireguard drops the old peer', async () => {
+  const awg = { jc: 4, jmin: 40, jmax: 70, s1: 15, s2: 23, h1: 11, h2: 22, h3: 33, h4: 44 };
+  const NODE = { ...NODES[0],
+    wg: { publicKey: Buffer.alloc(32, 7).toString('base64'), endpoint: '203.0.113.5:51820', dns: '10.66.0.1' },
+    awg: { publicKey: Buffer.alloc(32, 8).toString('base64'), endpoint: '203.0.113.5:51821', dns: '10.70.0.1', ...awg } };
+  const removed = [];
+  const fetchFn = async (url, init) => {
+    if (new URL(url).pathname === '/peers/remove') removed.push(JSON.parse(init.body));
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { call, session, raw } = setup({}, { nodes: [NODE], fetchFn });
+  const s = await session('h'.repeat(20));
+  const opts = { token: s.token, device: s.device, ip: s.ip };
+  const pub = Buffer.alloc(32, 31).toString('base64');
+  const [c1, wg] = await call('POST', '/v1/connect', { ...opts, body: { server: 'n1', mode: 'wireguard', publicKey: pub } });
+  assert.equal(c1, 200);
+  assert.ok(wg.wireguard.address.startsWith('10.66.'));
+  const [c2, a] = await call('POST', '/v1/connect', { ...opts, body: { server: 'n1', mode: 'amneziawg', publicKey: pub } });
+  assert.equal(c2, 200);
+  assert.ok(a.amneziawg.address.startsWith('10.70.'));
+  assert.equal(a.amneziawg.endpoint, '203.0.113.5:51821');
+  assert.equal(a.amneziawg.peerPublicKey, NODE.awg.publicKey);
+  for (const k of Object.keys(awg)) assert.equal(a.amneziawg[k], awg[k]);
+  assert.equal(removed.length, 1);
+  assert.equal(removed[0].ip, wg.wireguard.address.split('/')[0]);
+  assert.equal(raw.prepare('SELECT COUNT(*) AS n FROM wg_peers').get().n, 1);
+});
