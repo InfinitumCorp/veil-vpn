@@ -10,13 +10,13 @@ sudo apt-get install -y --quiet wireguard >/dev/null
 
 PRIV=$(wg genkey)
 PUB=$(printf '%s' "$PRIV" | wg pubkey)
-KEYFILE=$(mktemp)
-printf '%s' "$PRIV" > "$KEYFILE"
-chmod 644 "$KEYFILE"   # sudo wg reads it as root; some runners mount /tmp with odd ownership
+# Write via sudo so the key lands where root can always read it (runner /tmp can be restricted).
+sudo mkdir -p /etc/wireguard
+printf '%s' "$PRIV" | sudo tee /etc/wireguard/oracle.key >/dev/null
 
 sudo ip link add dev wg0 type wireguard
 sudo ip addr add 10.99.0.1/24 dev wg0
-sudo wg set wg0 listen-port 51820 private-key "$KEYFILE" peer "$1" allowed-ips 10.99.0.2/32
+sudo wg set wg0 listen-port 51820 private-key /etc/wireguard/oracle.key peer "$1" allowed-ips 10.99.0.2/32
 sudo ip link set up dev wg0
 
 # My initiator sends from the repo; give its ephemeral ~4s before reading the counters.
