@@ -40,3 +40,6 @@ xcuserdata/
 data/geo/*.dat
 data/geo/*.tmp
 script/__pycache__/
+
+# Local verification state (script/local-control.mjs)
+.verify*
