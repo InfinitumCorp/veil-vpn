@@ -1,0 +1,29 @@
+// Verify the whole fleet with the repo's own tooling.
+//
+// Runs script/verify-server.mjs.py, which registers a WireGuard peer per server through the
+// control API and completes a real handshake over UDP. GitHub runners pass UDP 51820; many home
+// networks do not, which is why this lives here.
+name: Verify fleet
+on:
+  workflow_dispatch:
+    inputs:
+      sample:
+        description: Server ids to check (empty = all)
+        required: false
+        default: ""
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install the verifier requirements
+        run: pip install --quiet -r script/requirements-verify.txt
+      - name: Verify
+        run: python script/verify-server.mjs.py ${{ inputs.sample }}
