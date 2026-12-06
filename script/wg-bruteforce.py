@@ -109,8 +109,9 @@ def build(peer_pub, variant):
 
     if variant == "go":
         ts = tai64n()
-    else:
-        ts = struct.pack("<Q", int(time.time() * 1e9))[:12]
+    else:  # little-endian TAI64N-ish: still 12 bytes, different byte order
+        now = time.time_ns()
+        ts = struct.pack("<QI", 0x400000000000000A + now // 10**9, now % 10**9)
 
     enc_ts = ChaCha20Poly1305(k).encrypt(ZERO12, ts, h)
 
