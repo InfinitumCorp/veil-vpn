@@ -15,6 +15,10 @@ export default defineConfig({
       NODE_ENV: bindings.text("production"),
       // No sign-in: anyone may use VEIL VPN without a Cumulus ID (William, 2026-11-13).
       CID_REQUIRED: bindings.text("0"),
+      // Public token for the agent relay (/agent/<id>/<path>?public=…), so a machine that cannot
+      // reach the nodes' agent port (9101, open to Cloudflare's ranges only) can still verify a
+      // server. Not a secret: the relay only forwards to an agent and adds the agent secret.
+      PUBLIC_AGENT: bindings.text("local"),
       // VPN servers: deploy/api/nodes.json is bundled into the Worker by src/worker.js (a text var
       // is capped at 5.1 kB, too small for more than two servers). Each entry is what
       // node/provision.sh prints; the OpenVPN CA and tls-crypt key are public client material.
