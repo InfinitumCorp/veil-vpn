@@ -7,7 +7,7 @@
 // nodes with different secrets, so health is pinned up rather than polled.
 import { readFileSync, writeFileSync } from 'node:fs';
 
-const RELAY = process.env.AGENT_RELAY || 'https://veil-vpn-api-live.phrygian-bedbug.workers.dev';
+const RELAY = process.env.AGENT_RELAY || 'https://api.infinitumveilvpn.app';
 const base = JSON.parse(readFileSync('deploy/api/nodes.json', 'utf8'));
 // The control calls `${agentUrl}/peers`, and agentUrl's own query is lost, so the public token has
 // to travel inside the path segment the relay forwards to the node.
