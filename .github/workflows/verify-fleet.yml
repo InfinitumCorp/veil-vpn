@@ -1,8 +1,8 @@
-// Verify the whole fleet with the repo's own tooling.
-//
-// Runs script/verify-server.mjs.py, which registers a WireGuard peer per server through the
-// control API and completes a real handshake over UDP. GitHub runners pass UDP 51820; many home
-// networks do not, which is why this lives here.
+# Verify the whole fleet with the repo's own tooling.
+#
+# Runs script/verify-server.mjs.py, which registers a WireGuard peer per server through the
+# control API and completes a real handshake over UDP. GitHub runners pass UDP 51820; many home
+# networks do not, which is why this lives here.
 name: Verify fleet
 on:
   workflow_dispatch:
