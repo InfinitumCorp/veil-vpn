@@ -25,6 +25,6 @@ jobs:
       - name: Install the verifier requirements
         run: pip install --quiet wireguard-tools==0.6.0 pynacl cryptography
       - name: Oracle - real WireGuard on this host accepts the initiation
-        run: bash script/wg-local-oracle.sh 127.0.0.1 51820
+        run: bash script/wg-local-oracle.sh
       - name: Verify
         run: python script/verify-server.mjs.py ${{ inputs.sample }}
