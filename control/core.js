@@ -96,7 +96,7 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
   async function agent(node, method, path, body) {
     const r = await fetchFn(new URL(path, node.agentUrl), {
       method, headers: { authorization: `Bearer ${AGENT_SECRET}`, 'content-type': 'application/json' },
-      body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(5000),
+      body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(Number(env('AGENT_TIMEOUT_MS', 5000))),
     });
     if (!r.ok) throw new Error(`agent ${node.id} ${path} ${r.status}`);
     return r.json();

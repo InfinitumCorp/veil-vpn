@@ -90,5 +90,5 @@ export function start(port = PORT) {
   control.pollHealth(); setInterval(control.pollHealth, 30_000).unref();
   return new Promise((r) => server.listen(port, () => { console.log(`control listening on :${server.address().port}`); r(server); }));
 }
-export { db, fraud };
+export { db, fraud, control as __control };
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) start();

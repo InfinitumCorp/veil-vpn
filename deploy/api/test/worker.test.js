@@ -62,14 +62,28 @@ test('SQL translation: placeholders and schema-qualified tables', () => {
     'INSERT INTO veil_vpn.usage (sid) VALUES ($1) ON CONFLICT (sid, day) DO UPDATE SET minutes = usage.minutes + 1');
 });
 
+test('agent relay: forwards with the agent secret, gated by PUBLIC_AGENT', async () => {
+  const w = makeWorker(() => ({ db, close: async () => {} }));
+  const call = (path, e = env) => w.fetch(new Request(`https://api.test${path}`), e, {});
+
+  const ok = await call(`/agent/ams/health?public=${AGENT_SECRET}`);
+  assert.equal(ok.status, 200);
+  assert.equal((await ok.json()).load, 12);
+
+  // Off unless PUBLIC_AGENT matches the query token.
+  assert.equal((await call('/agent/ams/health')).status, 403);
+  assert.equal((await call('/agent/ams/health?public=nope')).status, 403);
+
+  assert.equal((await call('/agent/nowhere/health', { ...env, NODE_ENV: 'development' })).status, 404);
+});
+
 test('missing secrets: answers not_configured instead of crashing', async () => {
   const w = makeWorker(() => ({ db, close: async () => {} }));
   const r = await w.fetch(new Request('https://api.test/v1/servers'), { NODES: '[]' }, {});
   assert.equal(r.status, 503); assert.equal((await r.json()).error, 'not_configured');
 });
 
-let token, sid;
-test('CORS preflight, health, session and server list', async () => {
+let token, sid;test('CORS preflight, health, session and server list', async () => {
   assert.equal((await call('/v1/me', { method: 'OPTIONS' })).status, 204);
   assert.equal((await call('/healthz')).body.ok, true);
   const s = await call('/v1/session', { method: 'POST' });

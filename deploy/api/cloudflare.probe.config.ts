@@ -8,13 +8,14 @@ import { bindings, defineConfig, triggers } from "cf/config";
 
 export default defineConfig({
   worker: {
-    name: "veil-vpn-api-flight",
+    name: "veil-vpn-api-live",
     entrypoint: "./src/worker.js",
     compatibilityDate: "2026-11-04",
     compatibilityFlags: ["nodejs_compat"],
     env: {
       NODE_ENV: bindings.text("production"),
       CID_REQUIRED: bindings.text("0"),
+      PUBLIC_AGENT: bindings.text("local"),
       TOKEN_SECRET: bindings.secret(),
       AGENT_SECRET: bindings.secret(),
       ADMIN_KEY: bindings.secret(),

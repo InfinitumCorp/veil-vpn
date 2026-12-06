@@ -190,10 +190,15 @@ def main() -> int:
         return 1
     gate = {"pass": fin["pass"]}
 
-    passed = 0
+    passed = skipped = 0
     for node in nodes:
         nid = node.get("id", "?")
         status, conn = api("/v1/connect", token, {"server": nid, "mode": "wireguard", "publicKey": public_key(), **gate})
+        if status == 0:
+            # The API itself was unreachable, not the server: say so and keep the run going.
+            print(f"{nid:<12} SKIP  control API unreachable")
+            skipped += 1
+            continue
         if status != 200 or not isinstance(conn, dict) or "wireguard" not in conn:
             print(f"{nid:<12} FAIL  connect {status} {conn if not isinstance(conn, dict) else conn.get('error')}")
             continue
@@ -212,7 +217,7 @@ def main() -> int:
         print(f"{nid:<12} ok")
 
     total = len(nodes)
-    print(f"\n{passed}/{total} servers carry traffic ({time.time() - started:.0f}s)")
+    print(f"\n{passed}/{total} servers carry traffic, {skipped} skipped ({time.time() - started:.0f}s)")
     return 0 if passed == total else 1
 
 
