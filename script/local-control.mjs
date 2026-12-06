@@ -20,7 +20,7 @@ process.env.NODE_ENV = 'development';
 process.env.NODES_FILE = '.verify-nodes.json';
 process.env.DB_PATH = '.verify.sqlite';
 process.env.PORT = '8788';
-process.env.AGENT_TIMEOUT_MS = '20000';  // the agent is reached through a relay here
+process.env.AGENT_TIMEOUT_MS = '45000';  // the agent is reached through a relay here
 for (const k of ['TOKEN_SECRET', 'AGENT_SECRET', 'ADMIN_KEY']) {
   process.env[k] ||= 'verify-only-secret-value-0123456789abcdef';
 }
