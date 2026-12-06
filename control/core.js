@@ -573,7 +573,7 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       // Group by the keyed wallet tag (stable across rows); each group carries one sample
       // envelope plus its info binding so the settlement job can recover the address.
       const queue = await db.all(`SELECT p.wallet_tag AS tag, MIN(p.wallet) AS sample,
-        (SELECT sid FROM payouts q WHERE q.wallet_tag = p.wallet_tag AND q.status = 'queued' LIMIT 1) AS sampleSid,
+        (SELECT sid FROM payouts q WHERE q.wallet_tag = p.wallet_tag AND q.status = 'queued' LIMIT 1) AS "sampleSid",
         ROUND(SUM(p.base_veil + p.pool_veil), 6) AS veil, COUNT(*) AS epochs
         FROM payouts p WHERE p.status = 'queued' GROUP BY p.wallet_tag`);
       return {
