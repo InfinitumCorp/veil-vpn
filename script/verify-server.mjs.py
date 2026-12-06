@@ -139,7 +139,8 @@ def wireguard_ok(endpoint: str, peer_pub: str, tries: int = 3) -> tuple[bool, st
             kind = struct.unpack("<I", reply[:4])[0]
             if kind == 2:
                 return True, "handshake"
-            return False, f"reply type {kind}"
+            # 3 = cookie reply: UDP and mac1 were fine, the node is just under load.
+            return False, f"reply type {kind}" + (" (cookie: reachable, under load)" if kind == 3 else "")
         return False, "no handshake (no UDP reply)"
     finally:
         sock.close()

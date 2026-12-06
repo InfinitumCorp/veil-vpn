@@ -24,5 +24,7 @@ jobs:
           python-version: "3.12"
       - name: Install the verifier requirements
         run: pip install --quiet wireguard-tools==0.6.0 pynacl cryptography
+      - name: Is the initiator correct at all (third-party WireGuard server)?
+        run: python script/wg-third-party-check.py
       - name: Verify
         run: python script/verify-server.mjs.py ${{ inputs.sample }}
