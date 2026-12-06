@@ -12,6 +12,7 @@ PRIV=$(wg genkey)
 PUB=$(printf '%s' "$PRIV" | wg pubkey)
 KEYFILE=$(mktemp)
 printf '%s' "$PRIV" > "$KEYFILE"
+chmod 644 "$KEYFILE"   # sudo wg reads it as root; some runners mount /tmp with odd ownership
 
 sudo ip link add dev wg0 type wireguard
 sudo ip addr add 10.99.0.1/24 dev wg0
