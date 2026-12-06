@@ -33,11 +33,11 @@ const NODES = [{ id: 'n1', city: 'T', country: 'T', flag: '', region: 'global', 
   proxy: { scheme: 'http', host: '127.0.0.1', port: 9100 } }];
 const ADS = [{ id: 'ad1', mark: 'A', sponsor: 's', title: 't', body: 'b', url: 'https://example.com', regions: ['global'] }];
 
-function setup(extra = {}) {
+function setup(extra = {}, { nodes = NODES, fetchFn } = {}) {
   const raw = new DatabaseSync(':memory:'); raw.exec(SCHEMA);
   const db = sqlite(raw);
   const envs = { TOKEN_SECRET: SECRET, AGENT_SECRET: SECRET, ADMIN_KEY: SECRET, NODE_ENV: 'development', BILLING_ME_URL: '', ...extra };
-  const control = createControl({ env: (k, d) => envs[k] ?? d, nodes: NODES, ads: ADS, log: { error() {}, warn() {} } });
+  const control = createControl({ env: (k, d) => envs[k] ?? d, nodes, ads: ADS, ...(fetchFn && { fetchFn }), log: { error() {}, warn() {} } });
   let n = 0;
   const call = async (method, path, { token, body, ip = '10.0.0.1', device, headers = {} } = {}) => {
     const h = { ...(token && { authorization: `Bearer ${token}` }), ...(device && { 'x-veil-device': device }), ...headers };
@@ -191,4 +191,31 @@ test('GET /v1/pool rejects a malformed day', async () => {
   const { call } = setup();
   assert.equal((await call('GET', '/v1/pool?day=garbage'))[0], 400);
   assert.equal((await call('GET', '/v1/pool'))[0], 200);
+});
+
+test('wireguard connect: concurrent devices get distinct addresses; rejected peer releases its address', async () => {
+  const WG_NODE = { ...NODES[0], wg: { publicKey: Buffer.alloc(32, 7).toString('base64'), endpoint: '203.0.113.5:51820', dns: '10.66.0.1' } };
+  let reject = false; const programmed = [];
+  const fetchFn = async (url, init) => {
+    const path = new URL(url).pathname;
+    if (path === '/peers') {
+      await new Promise((r) => setTimeout(r, 5));
+      if (reject) return { ok: false, status: 500, json: async () => ({}) };
+      programmed.push(JSON.parse(init.body).ip);
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const { call, session, raw } = setup({}, { nodes: [WG_NODE], fetchFn });
+  const key = (b) => Buffer.alloc(32, b).toString('base64');
+  const devs = await Promise.all([1, 2, 3, 4].map(() => session('d'.repeat(20))));
+  const res = await Promise.all(devs.map((s, i) => call('POST', '/v1/connect', { token: s.token, device: s.device, ip: s.ip, body: { server: 'n1', mode: 'wireguard', publicKey: key(i + 10) } })));
+  for (const [c] of res) assert.equal(c, 200);
+  const ips = res.map(([, b]) => b.wireguard.address);
+  assert.equal(new Set(ips).size, 4);
+  assert.equal(new Set(programmed).size, 4);
+  reject = true;
+  const s = await session('e'.repeat(20));
+  const [c] = await call('POST', '/v1/connect', { token: s.token, device: s.device, ip: s.ip, body: { server: 'n1', mode: 'wireguard', publicKey: key(99) } });
+  assert.notEqual(c, 200);
+  assert.equal(raw.prepare('SELECT COUNT(*) AS n FROM wg_peers').get().n, 4);
 });
