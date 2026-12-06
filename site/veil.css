@@ -1,5 +1,5 @@
-/* Standard Infinitum White, as on infinitumveil.app: white, quiet, Helvetica Neue, one coloured dot. */
-:root { --bg: #ffffff; --ink: #111820; --ink-quiet: #6b6b74; --slate: #49545e; --rule: #e8e8ec; --hover: #f3f3f5; --focus: #1f5fd6; --accent: #5b3fd1;
+﻿/* Standard Infinitum White, as on infinitumveil.app: white, quiet, Helvetica Neue, one coloured dot. */
+:root { --bg: #ffffff; --ink: #111820; --ink-quiet: #6b6b74; --slate: #49545e; --rule: #e8e8ec; --hover: #f3f3f5; --focus: #2454dd; --accent: #2454dd;
   --font: "Helvetica Neue", Helvetica, Arial, sans-serif; color-scheme: light; }
 @media (prefers-contrast: more) { :root { --ink-quiet: var(--ink); --rule: #9a9aa3; } }
 * { box-sizing: border-box; }
