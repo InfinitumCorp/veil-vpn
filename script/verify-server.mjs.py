@@ -87,7 +87,9 @@ def initiation(peer_pub: bytes) -> bytes:
     """A complete 148-byte message_initiation."""
     static, eph = clamp(WireguardKey.generate()), clamp(WireguardKey.generate())
     h = H(H(CONSTRUCTION), IDENTIFIER, peer_pub)
-    c = kdf(H(CONSTRUCTION), H(CONSTRUCTION) + eph.public_key().keydata, 32)
+    # mixKey(dst, c, data) = KDF1(dst, key=c, input=data): the chain key is the HMAC *key*,
+    # `data` alone is the message. (wireguard-go noise-protocol.go, CreateMessageInitiation.)
+    c = kdf(H(CONSTRUCTION), eph.public_key().keydata, 32)
     h = H(h, eph.public_key().keydata)
     ck = kdf(c, curve25519.curve25519(peer_pub, eph.keydata), 64)
     c, k = ck[:32], ck[32:]

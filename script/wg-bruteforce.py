@@ -92,8 +92,8 @@ def build(peer_pub, variant):
     h = H(c, IDENTIFIER)
     h = H(h, peer_pub)
 
-    if variant == "go":          # mixKey over ephemeral THEN mixHash
-        c = KDF(c, c + eph_pub, 32)
+    if variant == "go":          # mixKey over ephemeral: key=chainKey, data=ephemeral
+        c = KDF(c, eph_pub, 32)
         h = H(h, eph_pub)
     elif variant == "hash-first":
         h = H(h, eph_pub)
