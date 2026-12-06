@@ -381,12 +381,25 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
         if (!/^[A-Za-z0-9+/]{43}=$/.test(pub)) fail(400, 'bad_public_key');
         const net = WG_NET[mode];
         const old = await db.get('SELECT node, ip FROM wg_peers WHERE pubkey = ?', pub);
-        const ip = old && old.node === n.id && String(old.ip).startsWith(`${net}.`) ? String(old.ip) : await nextWgIp(db, n.id, net);
+        const keep = old && old.node === n.id && String(old.ip).startsWith(`${net}.`);
+        const upsert = (ip) => db.run(`INSERT INTO wg_peers (pubkey, sid, node, ip) VALUES (?, ?, ?, ?)
+          ON CONFLICT (pubkey) DO UPDATE SET node = excluded.node, ip = excluded.ip, sid = excluded.sid`, pub, s.id, n.id, ip);
+        // Reserve the address in the database BEFORE telling the node: UNIQUE (node, ip) makes two
+        // concurrent connects pick different addresses (the loser retries) instead of both
+        // programming the same address onto the interface.
+        let ip = keep ? String(old.ip) : '';
+        if (keep) await upsert(ip);
+        else for (let attempt = 0; ; attempt++) {
+          ip = await nextWgIp(db, n.id, net);
+          try { await upsert(ip); break; } catch (e) { if (attempt >= 4) throw e; }
+        }
         // The same key moving between wg0 and awg0 on one node: drop it from the other interface first.
         if (old && old.node === n.id && String(old.ip) !== ip) await agent(n, 'POST', '/peers/remove', { publicKey: pub, ip: String(old.ip) }).catch(() => {});
-        await agent(n, 'POST', '/peers', { publicKey: pub, ip, tor, block });
-        await db.run(`INSERT INTO wg_peers (pubkey, sid, node, ip) VALUES (?, ?, ?, ?)
-          ON CONFLICT (pubkey) DO UPDATE SET node = excluded.node, ip = excluded.ip, sid = excluded.sid`, pub, s.id, n.id, ip);
+        try { await agent(n, 'POST', '/peers', { publicKey: pub, ip, tor, block }); } catch (e) {
+          // Do not leave an address reserved for a peer the node never accepted.
+          if (!keep) await db.run('DELETE FROM wg_peers WHERE pubkey = ? AND ip = ?', pub, ip).catch(() => {});
+          throw e;
+        }
         const cfg = mode === 'amneziawg' ? n.awg : n.wg;
         const base = { address: `${ip}/32`, dns: cfg.dns || n.wg?.dns || '10.66.0.1', peerPublicKey: cfg.publicKey, endpoint: cfg.endpoint, allowedIps: '0.0.0.0/0, ::/0', keepalive: 25 };
         if (mode === 'wireguard') return { mode, server: publicNode(n), exp, tor, block, wireguard: base };
