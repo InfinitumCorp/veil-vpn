@@ -24,8 +24,8 @@ jobs:
           python-version: "3.12"
       - name: Install the verifier requirements
         run: pip install --quiet wireguard-tools==0.6.0 pynacl cryptography
-      - name: Oracle - real WireGuard on this host accepts the initiation
-        run: bash script/wg-local-oracle.sh
+      - name: Ground-truth diff (kernel vs our initiator)
+        run: bash script/wg-diff.sh
         continue-on-error: true
       - name: Verify
         run: python script/verify-server.mjs.py ${{ inputs.sample }}
