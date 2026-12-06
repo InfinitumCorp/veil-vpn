@@ -63,8 +63,12 @@ def H(*parts: bytes) -> bytes:
 
 
 def mac(key: bytes, data: bytes) -> bytes:
-    """mac1/mac2: HMAC-BLAKE2s truncated to 16 bytes."""
-    return _hmac.new(key, data, hashlib.blake2s).digest()[:16]
+    """mac1/mac2 per the whitepaper: KEYED BLAKE2s with a 16-byte digest.
+
+    Not HMAC - the paper defines MAC(key, data) := BLAKE2s(data, key=key, 16), and every real
+    implementation verifies mac1 on each packet, dropping mismatches silently.
+    """
+    return hashlib.blake2s(data, digest_size=16, key=key).digest()
 
 
 def kdf(key: bytes, data: bytes, n: int) -> bytes:

@@ -56,7 +56,8 @@ def HMAC(key, data):
 
 
 def MAC(key, data):
-    return HMAC(key, data)[:16]
+    # whitepaper MAC(): keyed BLAKE2s, 16-byte digest - not HMAC
+    return hashlib.blake2s(data, digest_size=16, key=key).digest()
 
 
 def KDF(key, data, n):
