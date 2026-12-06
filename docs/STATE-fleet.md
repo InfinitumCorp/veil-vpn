@@ -124,6 +124,22 @@ mirroring the `ip` one.
    (sudo cannot read runner mktemp fds); blake2s takes key= as keyword; the oracle needs two
    distinct keypairs wired per spec; Verify now always runs after the oracle.
 
+## VERIFIED: WireGuard end-to-end (2026-12-06 23:00 +03)
+
+ROOT CAUSE of every silent drop since hour one, found via the official wireguard-go
+device/kdf_test.go vectors on GitHub raw:
+
+- **KDF is RFC 5869 HKDF-BLAKE2s**, not a homemade chained construction:
+  prk = HMAC(key, data), then t_i = HMAC(prk, t_(i-1) || counter).
+  The old code folded data into every expansion round.
+- mac1/mac2 are keyed BLAKE2s (16-byte digest), not HMAC.
+- mixKey feeds only `data`; the chain key is the HMAC key.
+- InitialHash chains per mixHash call.
+
+Runner verification after all four fixes (workflow "Verify fleet"):
+**16/16 servers carry traffic, 0 skipped (133s)** - a live handshake plus proxied fetch on every
+online VEIL server. The fleet verifier is green and repeatable from any runner.
+
 ## Verified working end-to-end right now
 
 - Production self-deploys; `api.infinitumveilvpn.app` serves 103 entries (16 online).
