@@ -216,18 +216,19 @@ let healing = false;
 async function heal(server) {
   if (healing) return;
   healing = true;
-  const c = await get('session', 'conn');
-  await set('session', 'conn', { ...c, state: 'error' });
-  const kill = (await settings()).kill;
-  if (!kill) await clearProxy();
-  for (let wait = 3000; ; wait = Math.min(wait * 2, 60_000)) {
-    await new Promise((r) => setTimeout(r, wait));
-    const now = await get('session', 'conn');
-    if (!now || now.state !== 'error') break;            // user disconnected meanwhile
-    try { await connect(server, { reconnect: true }); break; }
-    catch { if (!kill) await clearProxy(); }               // stay in error; kill switch keeps blocking
-  }
-  healing = false;
+  try {
+    const c = await get('session', 'conn');
+    await set('session', 'conn', { ...c, state: 'error' });
+    const kill = (await settings()).kill;
+    if (!kill) await clearProxy();
+    for (let wait = 3000; ; wait = Math.min(wait * 2, 60_000)) {
+      await new Promise((r) => setTimeout(r, wait));
+      const now = await get('session', 'conn');
+      if (!now || now.state !== 'error') break;            // user disconnected meanwhile
+      try { await connect(server, { reconnect: true }); break; }
+      catch { if (!kill) await clearProxy(); }               // stay in error; kill switch keeps blocking
+    }
+  } finally { healing = false; }   // a storage error must not disable healing for good
 }
 const onProxyDown = async () => {
   const c = await get('session', 'conn');
