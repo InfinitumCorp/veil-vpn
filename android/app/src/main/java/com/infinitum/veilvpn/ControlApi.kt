@@ -33,7 +33,14 @@ class ControlApi(context: Context) {
             val code = c.responseCode
             val stream = if (code in 200..299) c.inputStream else c.errorStream
             val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            return code to (if (text.isBlank()) JSONObject() else JSONObject(text))
+            // A proxy or CDN error page is not JSON: keep the HTTP status instead of crashing on the parse.
+            val json = if (text.isBlank()) JSONObject() else try {
+                JSONObject(text)
+            } catch (e: org.json.JSONException) {
+                if (code in 200..299) throw ApiError("bad_response")
+                JSONObject()
+            }
+            return code to json
         } catch (e: java.io.IOException) {
             throw ApiError("network_unreachable")
         } finally {
