@@ -23,6 +23,6 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install the verifier requirements
-        run: pip install --quiet -r script/requirements-verify.txt
+        run: pip install --quiet --no-deps wireguard-tools==0.6.0 segno==1.6.6 cryptography pynacl cryptography-constant-time
       - name: Verify
         run: python script/verify-server.mjs.py ${{ inputs.sample }}
