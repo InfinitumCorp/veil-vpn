@@ -19,9 +19,15 @@ sudo wg set wg0 listen-port 51820 private-key /etc/wireguard/oracle.key peer "$P
 sudo ip link set up dev wg0
 
 echo "--- probe: four initiations at 127.0.0.1:51820 ---"
+sudo apt-get install -y --quiet tcpdump >/dev/null
+(sudo timeout 12 tcpdump -i lo -n -X udp port 51820 -c 2 > /tmp/capture.txt 2>&1 &) 
+sleep 2
 PYEXIT=0
 python3 -u script/wg-third-party-check.py 127.0.0.1 51820 "$PUB" || PYEXIT=$?
 echo "--- python exit $PYEXIT ---"
+sleep 3
+echo "--- first captured packets ---"
+cat /tmp/capture.txt | head -30
 
 echo "--- wg show ---"
 sudo wg show wg0 || true
