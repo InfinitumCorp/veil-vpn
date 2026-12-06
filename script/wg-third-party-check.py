@@ -6,11 +6,17 @@ separates "the verifier is wrong" from "the VEIL nodes' WireGuard is broken" —
 identical when both fail. Run from any network with open UDP egress.
 """
 import base64
+import importlib.util
+import os
 import socket
 import struct
 import sys
 
-from verify_server import initiation
+_here = os.path.dirname(os.path.abspath(__file__))
+_spec = importlib.util.spec_from_file_location("veil_verify_server", os.path.join(_here, "verify-server.mjs.py"))
+_vv = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_vv)
+initiation = _vv.initiation
 
 DEMO = ("172.245.26.38", 51820)
 # The key demo.wireguard.com publishes in its own client config.
