@@ -31,20 +31,30 @@ sudo ip addr add 10.99.1.1/24 dev wgB
 sudo wg set wgB listen-port 51820 private-key "$BP" peer "$APUB" allowed-ips 10.99.0.2/32
 sudo ip link set up dev wgB
 
+echo "A=interface  pub=$APUB"
+echo "B=initiator  pub=$IPUB priv=${IPRIV:0:8}..."
 echo "--- captured kernel-vs-ours on port 51820/51821 ---"
 (sudo timeout 16 tcpdump -i lo -n -X 'udp port 51820 or udp port 51821' -c 6 > /tmp/cap.txt 2>&1 &)
 sleep 2
 
 # our initiator: target = wgB interface key, signed by our python static key (IPRIV)
 IPUB_B64="$IPUB" IPRIV_B64="$IPRIV" python3 - <<'PY'
-import base64, importlib.util, os, socket, struct, sys
+import base64, hashlib, importlib.util, os, socket, struct
 spec = importlib.util.spec_from_file_location("vv", "script/verify-server.mjs.py")
 vv = importlib.util.module_from_spec(spec); spec.loader.exec_module(vv)
 pub_b = base64.b64decode(os.environ["IPUB_B64"])
 priv_i = vv.clamp(__import__("wireguard_tools").WireguardKey(base64.b64decode(os.environ["IPRIV_B64"])))
+
+# mac1 self-check: recompute over our own packet body and compare against what we sent.
+pkt = vv.initiation(pub_b, priv_i)
+mac1_sent = pkt[116:132]
+mac1_recalc = vv.mac(hashlib.blake2s(b"mac1----", pub_b).digest(), pkt[:116])
+print("mac1 self-check:", "OK" if mac1_sent == mac1_recalc else "MISMATCH",
+      "| frame", len(pkt), "bytes | first4", struct.unpack("<I", pkt[:4])[0])
+
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(3)
 for _ in range(3):
-    s.sendto(vv.initiation(pub_b, priv_i), ("127.0.0.1", 51820))
+    s.sendto(pkt, ("127.0.0.1", 51820))
     try:
         d = s.recv(2048); print("ours got reply type", struct.unpack("<I", d[:4])[0], len(d)); break
     except socket.timeout:
