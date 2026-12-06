@@ -13,7 +13,7 @@ const base = JSON.parse(readFileSync('deploy/api/nodes.json', 'utf8'));
 // to travel inside the path segment the relay forwards to the node.
 writeFileSync('.verify-nodes.json', JSON.stringify(base.map((n) => ({
   ...n,
-  agentUrl: `${RELAY}/agent/${n.id}?public=local`,
+  agentUrl: `${RELAY}/agent/${n.id}/?public=local`,
 }))));
 
 process.env.NODE_ENV = 'development';

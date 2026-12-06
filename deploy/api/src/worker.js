@@ -40,17 +40,17 @@ export function openPostgres(env) {
 // The body is forwarded unchanged, and whatever the agent answers is returned unchanged.
 const AGENT_HOPS = 3;
 async function agentProxy(request, env, url) {
-  const [, , nodeId, ...rest] = url.pathname.split('/');
+  // "/agent/<id>/peers" and "/agent/<id>?public=…" both arrive here; a trailing slash is not a segment.
+  const [, , nodeId, ...rest] = url.pathname.split('/').filter((s, i) => i < 3 || s !== '');
   const nodes = env.NODES ? JSON.parse(env.NODES) : bundledNodes;
   const node = nodes.find((n) => n.id === nodeId);
   if (!node?.agentUrl) return json(404, { error: 'unknown_server' });
   const secret = env.AGENT_SECRET || url.searchParams.get('public');
   if (!secret) return json(401, { error: 'unauthorized' });
   // agentUrl is the node's own "https://host:9101". When it was produced by a control that already
-  // routes through a relay, it looks like "<this api>/agent/<id>?public=…": drop that prefix so the
-  // path does not nest, and keep its query.
+  // routes through a relay, it names this Worker instead, so the agent path is the root.
   const configured = new URL(node.agentUrl);
-  const basePath = configured.pathname.split('/agent/')[0].replace(/\/$/, '');
+  const basePath = configured.pathname.includes('/agent/') ? '' : configured.pathname.replace(/\/$/, '');
   const target = new URL(rest.join('/'), `${configured.origin}${basePath}/`);
   target.search = configured.search;
   const res = await fetch(target, {

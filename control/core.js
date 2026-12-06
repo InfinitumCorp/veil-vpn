@@ -102,7 +102,7 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       method, headers: { authorization: `Bearer ${AGENT_SECRET}`, 'content-type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(Number(env('AGENT_TIMEOUT_MS', 5000))),
     });
-    if (!r.ok) throw new Error(`agent ${node.id} ${path} ${r.status}`);
+    if (!r.ok) throw new Error(`agent ${node.id} ${path} ${r.status} ${(await r.text()).slice(0, 80)}`);
     return r.json();
   }
   async function pollHealth() {
