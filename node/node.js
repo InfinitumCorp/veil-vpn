@@ -228,6 +228,7 @@ const onConnect = async (req, client, head) => {
     let up;
     try { up = await torConnect(torTarget(host, port), port); }
     catch (e) { return client.end(`HTTP/1.1 ${/^blocked_/.test(e.message) ? '403 Forbidden' : '502 Bad Gateway'}\r\nContent-Length: 0\r\n\r\n`); }
+    if (client.destroyed) { up.destroy(); return; }   // client left during the Tor handshake: 'close' already fired, never track
     client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
     if (head?.length) up.write(head);
     up.pipe(client); client.pipe(up);
@@ -239,6 +240,7 @@ const onConnect = async (req, client, head) => {
   }
   let ip;
   try { ip = await resolveSafe(host, port); } catch { return client.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n'); }
+  if (client.destroyed) return;                         // client left during DNS: 'close' already fired, never track
   const upstream = net.connect(port, ip, () => {
     client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
     if (head?.length) upstream.write(head);
