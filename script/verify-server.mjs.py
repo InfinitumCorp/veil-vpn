@@ -168,7 +168,28 @@ def proxy_ok(proxy: dict, target: str = "example.com", tries: int = 2) -> tuple[
     return False, f"proxy {reason if 'reason' in dir() else 'failed'}"
 
 
+def credentials():
+    """A fresh (token, gate) pair.
+
+    The control allows 30 connects per session per 10 minutes (`limit('c:'+sid, 30, 600_000)` in
+    control/core.js), so a full-fleet run has to rotate: one ad pass per ~25 servers.
+    """
+    status, session = api("/v1/session", body={})
+    if status != 200 or not isinstance(session, dict):
+        raise SystemExit(f"cannot get a session from {API}: {status} {session}")
+    token = session["token"]
+    status, st = api("/v1/pass/start", token, {})
+    if status != 200:
+        raise SystemExit(f"cannot start the ad pass: {status} {st}")
+    time.sleep(int(st.get("seconds", 15)) + 1.5)
+    status, fin = api("/v1/pass/finish", token, {"ticket": st["ticket"]})
+    if status != 200:
+        raise SystemExit(f"cannot finish the ad pass: {status} {fin}")
+    return token, {"pass": fin["pass"]}
+
+
 def main() -> int:
+    global token, gate
     with open(NODES, encoding="utf-8") as fh:
         nodes = json.load(fh)
     wanted = set(sys.argv[1:])
@@ -182,27 +203,23 @@ def main() -> int:
         print("         WireGuard check below will fail here; the proxy check still means something.")
         print()
 
-    status, session = api("/v1/session", body={})
-    if status != 200 or not isinstance(session, dict):
-        print(f"cannot get a session from {API}: {status} {session}")
-        return 1
-    token = session["token"]
     started = time.time()
-    status, st = api("/v1/pass/start", token, {})
-    if status != 200:
-        print(f"cannot start the ad pass: {status} {st}")
-        return 1
-    time.sleep(int(st.get("seconds", 15)) + 1.5)
-    status, fin = api("/v1/pass/finish", token, {"ticket": st["ticket"]})
-    if status != 200:
-        print(f"cannot finish the ad pass: {status} {fin}")
-        return 1
-    gate = {"pass": fin["pass"]}
+    token, gate = credentials()
+    used = 0
 
     passed = skipped = 0
     for node in nodes:
         nid = node.get("id", "?")
+        # Rotate before the per-session connect limit bites (30 per 10 minutes).
+        if used >= 25:
+            token, gate = credentials()
+            used = 0
         status, conn = api("/v1/connect", token, {"server": nid, "mode": "wireguard", "publicKey": public_key(), **gate})
+        used += 1
+        if status == 429 and used <= 26:
+            token, gate = credentials()
+            used = 1
+            status, conn = api("/v1/connect", token, {"server": nid, "mode": "wireguard", "publicKey": public_key(), **gate})
         if status == 0:
             # The API itself was unreachable, not the server: say so and keep the run going.
             print(f"{nid:<12} SKIP  control API unreachable")
@@ -221,6 +238,7 @@ def main() -> int:
             continue
         if node.get("proxy"):
             status, conn = api("/v1/connect", token, {"server": nid, "mode": "proxy", **gate})
+            used += 1
             ok, detail = proxy_ok(conn["proxy"]) if status == 200 else (False, f"connect {status}")
             if not ok:
                 print(f"{nid:<12} FAIL  {detail}")
