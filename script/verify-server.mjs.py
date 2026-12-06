@@ -87,9 +87,14 @@ def clamp(key: WireguardKey) -> WireguardKey:
     return WireguardKey(bytes(raw))
 
 
-def initiation(peer_pub: bytes) -> bytes:
-    """A complete 148-byte message_initiation."""
-    static, eph = clamp(WireguardKey.generate()), clamp(WireguardKey.generate())
+def initiation(peer_pub: bytes, static: "WireguardKey | None" = None) -> bytes:
+    """A complete 148-byte message_initiation.
+
+    `static` is the initiator's long-term key: the peer must already know its public half, so a
+    test harness pins it (a node registers exactly that key via /v1/connect).
+    """
+    static = static or clamp(WireguardKey.generate())
+    eph = clamp(WireguardKey.generate())
     # InitialChainKey = H(CONSTRUCTION); InitialHash = H(InitialChainKey, IDENTIFIER);
     # mixHash(remoteStatic) wraps yet another hash: h = H(H(H(C,I), peer_pub)). Each mixHash is
     # its own hash round - they must not be flattened into one call.
@@ -130,19 +135,28 @@ def api(path: str, token: str | None = None, body: dict | None = None, tries: in
 
 
 def public_key() -> str:
-    out = subprocess.run([sys.executable, "-c", "import base64;from wireguard_tools import WireguardKey;print(base64.b64encode(WireguardKey.generate().public_key().keydata).decode())"],
-                         capture_output=True, text=True, timeout=60, cwd=ROOT)
-    return out.stdout.strip()
+    """A fresh keypair, remembered so the handshake uses the registered private half."""
+    global REGISTERED_PRIVATE
+    out = subprocess.run(
+        [sys.executable, "-c",
+         "import base64;from wireguard_tools import WireguardKey;"
+         "k=WireguardKey.generate();"
+         "print(base64.b64encode(k.keydata).decode(), base64.b64encode(k.public_key().keydata).decode())"],
+        capture_output=True, text=True, timeout=60, cwd=ROOT)
+    priv_b64, pub_b64 = out.stdout.split()
+    REGISTERED_PRIVATE = clamp(WireguardKey(base64.b64decode(priv_b64)))
+    return pub_b64
 
 
 # ---------- the two checks ----------
 def wireguard_ok(endpoint: str, peer_pub: str, tries: int = 3) -> tuple[bool, str]:
     host, port = endpoint.rsplit(":", 1)
+    static = REGISTERED_PRIVATE  # the exact pair the control registered as this probe's peer
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.settimeout(4)
     try:
         for _ in range(tries):
-            sock.sendto(initiation(base64.b64decode(peer_pub)), (host, int(port)))
+            sock.sendto(initiation(base64.b64decode(peer_pub), static), (host, int(port)))
             try:
                 reply = sock.recv(2048)
             except socket.timeout:
