@@ -19,9 +19,6 @@ export default defineConfig({
       // reach the nodes' agent port (9101, open to Cloudflare's ranges only) can still verify a
       // server. Not a secret: the relay only forwards to an agent and adds the agent secret.
       PUBLIC_AGENT: bindings.text("local"),
-      // Temporary: surface the cause of an upstream_error in the response body (tail/logs need
-      // account access the runner may not have). Remove once a database is bound again.
-      DEBUG_ERRORS: bindings.text("1"),
       // VPN servers: deploy/api/nodes.json is bundled into the Worker by src/worker.js (a text var
       // is capped at 5.1 kB, too small for more than two servers). Each entry is what
       // node/provision.sh prints; the OpenVPN CA and tls-crypt key are public client material.
