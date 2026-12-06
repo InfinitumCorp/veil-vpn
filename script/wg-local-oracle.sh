@@ -30,7 +30,9 @@ echo "--- first captured packets ---"
 cat /tmp/capture.txt | head -30
 
 echo "--- wg show ---"
-sudo wg show wg0 || true
+echo "oracle peer pub: $PUB"
+sudo wg show wg0
+sudo wg show wg0 peers | wc -l
 HS=$(sudo wg show wg0 latest-handshakes | awk '{print $2}')
 RX=$(sudo wg show wg0 transfer | tail -1 | awk '{print $2}')
 echo "latest-handshake=$HS received=$RX"
