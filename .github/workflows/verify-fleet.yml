@@ -24,7 +24,7 @@ jobs:
           python-version: "3.12"
       - name: Install the verifier requirements
         run: pip install --quiet wireguard-tools==0.6.0 pynacl cryptography
-      - name: Brute-force initiator variants against a live server
-        run: python script/wg-bruteforce.py demo.wireguard.com 51820 HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=
+      - name: Oracle - real WireGuard on this host accepts the initiation
+        run: bash script/wg-local-oracle.sh 127.0.0.1 51820
       - name: Verify
         run: python script/verify-server.mjs.py ${{ inputs.sample }}

@@ -18,14 +18,15 @@ _vv = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_vv)
 initiation = _vv.initiation
 
-DEMO = ("172.245.26.38", 51820)
-# The key demo.wireguard.com publishes in its own client config.
-DEMO_KEY = "HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw="
+DEMO = (sys.argv[1] if len(sys.argv) > 1 else "172.245.26.38",
+        int(sys.argv[2]) if len(sys.argv) > 2 else 51820)
+# demo.wireguard.com publishes this key in its own client config; the local oracle passes its own.
+KEY = sys.argv[3] if len(sys.argv) > 3 else "HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw="
 
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 sock.settimeout(4)
 for attempt in range(4):
-    sock.sendto(initiation(base64.b64decode(DEMO_KEY)), DEMO)
+    sock.sendto(initiation(base64.b64decode(KEY)), DEMO)
     try:
         reply = sock.recv(2048)
     except socket.timeout:
