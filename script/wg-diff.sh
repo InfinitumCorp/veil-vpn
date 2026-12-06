@@ -48,7 +48,8 @@ priv_i = vv.clamp(__import__("wireguard_tools").WireguardKey(base64.b64decode(os
 # mac1 self-check: recompute over our own packet body and compare against what we sent.
 pkt = vv.initiation(pub_b, priv_i)
 mac1_sent = pkt[116:132]
-mac1_recalc = vv.mac(hashlib.blake2s(b"mac1----", pub_b).digest(), pkt[:116])
+mac1_key = vv.H(b"mac1----", pub_b)
+mac1_recalc = hashlib.blake2s(pkt[:116], digest_size=16, key=mac1_key).digest()
 print("mac1 self-check:", "OK" if mac1_sent == mac1_recalc else "MISMATCH",
       "| frame", len(pkt), "bytes | first4", struct.unpack("<I", pkt[:4])[0])
 
