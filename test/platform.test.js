@@ -94,8 +94,9 @@ test('economics: every tier splits exactly 100% of revenue', async () => {
 
 test('node blocks private destinations by default', async () => {
   const { isPrivate } = await import('../node/node.js');
-  for (const ip of ['127.0.0.1', '10.1.2.3', '172.20.0.1', '192.168.1.1', '169.254.169.254', '::1', 'fd00::1', '::ffff:10.0.0.1']) assert.ok(isPrivate(ip), ip);
-  for (const ip of ['1.1.1.1', '8.8.8.8', '2606:4700::1111']) assert.ok(!isPrivate(ip), ip);
+  for (const ip of ['127.0.0.1', '10.1.2.3', '172.20.0.1', '192.168.1.1', '169.254.169.254', '::1', 'fd00::1', '::ffff:10.0.0.1',
+    '::ffff:7f00:1', '::ffff:a00:1', '0:0:0:0:0:ffff:7f00:1', '::7f00:1', '::127.0.0.1', '64:ff9b::7f00:1', '2002:7f00:1::', '::ffff:a9fe:a9fe', 'fe80::1', 'ff02::1']) assert.ok(isPrivate(ip), ip);
+  for (const ip of ['1.1.1.1', '8.8.8.8', '2606:4700::1111', '::ffff:808:808', '::ffff:8.8.8.8', '2002:808:808::', '2a00:1450::1']) assert.ok(!isPrivate(ip), ip);
 });
 
 let token, proxyPw;

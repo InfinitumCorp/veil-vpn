@@ -57,11 +57,33 @@ for (const [k, v] of Object.entries({ TOKEN_SECRET, AGENT_SECRET })) {
 const v4 = (ip) => ip.split('.').reduce((a, o) => (a << 8) + Number(o), 0) >>> 0;
 const inV4 = (ip, base, bits) => (v4(ip) >>> (32 - bits)) === (v4(base) >>> (32 - bits));
 const PRIVATE_V4 = [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16], ['224.0.0.0', 4], ['240.0.0.0', 4]];
+// Expands an IPv6 literal to eight 16-bit groups (handles "::" and a trailing dotted IPv4).
+function v6groups(l) {
+  let s = l.split('%')[0];
+  const dot = /(\d+\.\d+\.\d+\.\d+)$/.exec(s);
+  if (dot) {
+    const o = dot[1].split('.').map(Number);
+    s = s.slice(0, dot.index) + ((o[0] << 8) | o[1]).toString(16) + ':' + ((o[2] << 8) | o[3]).toString(16);
+  }
+  const [head, tail] = s.split('::');
+  const h = head ? head.split(':') : [], t = tail === undefined ? [] : tail ? tail.split(':') : [];
+  const mid = tail === undefined ? [] : Array(8 - h.length - t.length).fill('0');
+  const g = [...h, ...mid, ...t].map((x) => parseInt(x, 16));
+  return g.length === 8 && g.every((x) => x >= 0 && x <= 0xffff) ? g : null;
+}
+const groupsToV4 = (a, b) => `${a >> 8}.${a & 255}.${b >> 8}.${b & 255}`;
 const isPrivate = (ip) => {
   if (net.isIPv4(ip)) return PRIVATE_V4.some(([b, n]) => inV4(ip, b, n));
-  const l = ip.toLowerCase();
-  if (l.startsWith('::ffff:')) return isPrivate(l.slice(7));
-  return l === '::' || l === '::1' || /^f[cd]/.test(l) || /^fe[89ab]/.test(l) || l.startsWith('ff');
+  const g = v6groups(ip.toLowerCase());
+  if (!g) return true;   // not parseable: refuse
+  const head5 = g.slice(0, 5).every((x) => x === 0);
+  if (head5 && g[5] === 0xffff) return isPrivate(groupsToV4(g[6], g[7]));       // ::ffff:a.b.c.d (mapped)
+  if (g.slice(0, 6).every((x) => x === 0)) {                                     // ::, ::1, ::a.b.c.d (compatible)
+    return g[6] === 0 && g[7] <= 1 ? true : isPrivate(groupsToV4(g[6], g[7]));
+  }
+  if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((x) => x === 0)) return isPrivate(groupsToV4(g[6], g[7])); // NAT64
+  if (g[0] === 0x2002) return isPrivate(groupsToV4(g[1], g[2]));                // 6to4
+  return (g[0] & 0xfe00) === 0xfc00 || (g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xff00) === 0xff00;
 };
 async function resolveSafe(host, port) {
   if (!port || port < 1 || port > 65535 || BLOCKED_PORTS.has(port)) throw new Error('blocked_port');
