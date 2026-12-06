@@ -28,8 +28,8 @@ sudo ip link set up dev wgB
 
 echo "wgA(pub)=$APUB  wgB(priv=$BPRIV pub=$BPUB)  ours(static priv=$IPRIV pub=$IPUB)"
 echo "--- capturing on lo ---"
-(sudo timeout 20 tcpdump -i lo -n -X 'udp port 51820' > /tmp/cap.txt 2>&1 &)
-sleep 2
+(sudo tcpdump -i lo -n -l -X 'udp port 51820' > /tmp/cap.txt 2>&1 &)
+sleep 3
 
 # Kernel sends its initiation immediately via keepalive to wgB.
 # Our initiator then targets wgB's interface key with our own static.
@@ -49,10 +49,12 @@ for _ in range(3):
 PY
 sleep 5
 
+sudo pkill tcpdump 2>/dev/null || true
+sleep 1
 sudo wg show wgA || true
 sudo wg show wgB || true
 echo "=== full capture ==="
-cat /tmp/cap.txt
+sudo cat /tmp/cap.txt
 
 # Decode captured frames: pull the two 148-byte initiations out of the hex dump and print
 # every field + intermediates side by side.
