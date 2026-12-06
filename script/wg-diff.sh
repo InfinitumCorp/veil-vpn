@@ -7,7 +7,8 @@ sudo apt-get install -y --quiet wireguard tcpdump >/dev/null
 # Interfaces: wgA (dialer, kernel-generated initiation) and wgB (receiver)
 APRIV=$(wg genkey); APUB=$(printf '%s' "$APRIV" | wg pubkey)
 BPRIV=$(wg genkey); BPUB=$(printf '%s' "$BPRIV" | wg pubkey)
-CP=$(/usr/bin/mktemp); printf '%s' "$APRIV" | sudo tee "$CP" >/dev/null
+CP=/etc/wireguard/diff-a.key; printf '%s' "$APRIV" | sudo tee "$CP" >/dev/null
+BP=/etc/wireguard/diff-b.key; printf '%s' "$BPRIV" | sudo tee "$BP" >/dev/null
 
 read -r IPRIV IPUB < <(python3 - <<PY
 import base64, os
@@ -27,7 +28,6 @@ sudo ip link set up dev wgA
 
 sudo ip link add dev wgB type wireguard
 sudo ip addr add 10.99.1.1/24 dev wgB
-BP=$(mktemp); printf '%s' "$BPRIV" | sudo tee "$BP" >/dev/null
 sudo wg set wgB listen-port 51820 private-key "$BP" peer "$APUB" allowed-ips 10.99.0.2/32
 sudo ip link set up dev wgB
 
