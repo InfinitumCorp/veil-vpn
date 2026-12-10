@@ -115,3 +115,13 @@ test('a node that refuses the peer does not leave its address reserved', async (
   assert.equal(r.status, 502);
   assert.equal(db.prepare('SELECT COUNT(*) AS c FROM wg_peers WHERE pubkey = ?').get(key).c, 0);
 });
+
+test('a request path that is not a valid URL gets an answer instead of stopping the server', async () => {
+  const net = await import('node:net');
+  const reply = await new Promise((resolve, reject) => {
+    const s = net.connect(19701, '127.0.0.1', () => s.write('GET // HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n'));
+    let b = ''; s.on('data', (d) => { b += d; }); s.on('end', () => resolve(b)); s.on('error', reject);
+  });
+  assert.match(reply, /^HTTP\/1\.1 400/);
+  assert.equal((await call('/healthz')).status, 200);
+});

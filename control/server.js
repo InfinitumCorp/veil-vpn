@@ -74,7 +74,9 @@ const readText = (req) => new Promise((resolve, reject) => {
 
 const server = http.createServer(async (req, res) => {
   if (req.method === 'OPTIONS') return send(res, 204, {});
-  const url = new URL(req.url, 'http://x');
+  let url;
+  // "//" and the like do not parse, and an exception here would stop the whole server.
+  try { url = new URL(req.url, 'http://x'); } catch { return send(res, 400, { error: 'bad_request' }); }
   const xff = TRUST_PROXY && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
   const r = {
     method: req.method, path: url.pathname, query: url.searchParams,
