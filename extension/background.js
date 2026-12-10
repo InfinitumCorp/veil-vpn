@@ -160,14 +160,14 @@ async function probe() {
   } catch { return false; }
 }
 
-// Counts the person's own connect / disconnect clicks, so a reconnect that was already on its way
-// when they clicked does not undo what they asked for.
+// Counts the person's own connect / disconnect clicks, so a connect or reconnect that was already
+// on its way when they clicked (Cancel, say) does not undo what they asked for.
 let clicks = 0;
 async function connect(server, { reconnect = false } = {}) {
   if (!reconnect) clicks++;
   const asked = clicks;
   const overtaken = async () => {
-    if (!reconnect || asked === clicks) return false;
+    if (asked === clicks) return false;
     if ((await get('session', 'conn'))?.state === 'off') { await clearProxy(); await S.session.remove('creds'); }
     return true;
   };
@@ -192,6 +192,7 @@ async function connect(server, { reconnect = false } = {}) {
     return conn;
   } catch (e) {
     if (reconnect) throw e;              // caller keeps the error state and kill switch
+    if (await overtaken()) return get('session', 'conn');
     await clearProxy(); await S.session.remove('creds');
     await set('session', 'conn', { state: 'off', server, since: 0 });
     throw e;

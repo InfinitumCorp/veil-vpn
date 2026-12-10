@@ -85,3 +85,31 @@ test('a pass the server refuses is forgotten, so the ad is offered again', async
   refusePass = false;
   assert.equal(areas.local.has('pass'), false);
 });
+
+test('cancelling while the first connect is in flight stays disconnected', async () => {
+  await handlers.disconnect();
+  let release; hold = new Promise((r) => { release = r; });
+  const connecting = handlers.connect({ server: 'a' });
+  await tick();
+  await handlers.disconnect();
+  release(); hold = null;
+  assert.equal((await connecting).state, 'off');
+  assert.equal((await handlers.state()).state, 'off');
+  assert.equal(proxy, null);
+});
+
+test('an abandoned connect that fails does not undo the newer one', async () => {
+  let release; hold = new Promise((r) => { release = r; });
+  refusePass = true;
+  const first = handlers.connect({ server: 'b' });
+  await tick();
+  hold = null; refusePass = false;
+  await handlers.connect({ server: 'a' });
+  refusePass = true; release();
+  await first;
+  refusePass = false;
+  const s = await handlers.state();
+  assert.equal(s.state, 'on');
+  assert.equal(s.server, 'a');
+  assert.ok(proxy);
+});
