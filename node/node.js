@@ -192,10 +192,13 @@ function torTarget(host, port) {
   if (!h || h.length > 255 || (net.isIP(h) && isPrivate(h) && !ALLOW_PRIVATE)) throw new Error('blocked_destination');
   return h;
 }
-const track = (token, sock) => {
+// `conn` is whatever lives as long as the tunnel: the client socket for CONNECT, the response for a
+// plain request (a keep-alive socket carries many requests, so it must not be counted once each).
+const track = (token, conn) => {
   tunnels++; active.set(token, (active.get(token) || 0) + 1);
-  sock.once('close', () => { tunnels--; const n = active.get(token) - 1; n > 0 ? active.set(token, n) : active.delete(token); });
+  conn.once('close', () => { tunnels--; const n = active.get(token) - 1; n > 0 ? active.set(token, n) : active.delete(token); });
 };
+const TOO_MANY = 'HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n';
 const deny407 = (sock) => sock.end('HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="VEIL"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
 
 // ---------- Xray (VLESS / Shadowsocks), optional ----------
@@ -280,7 +283,7 @@ const onConnect = async (req, client, head) => {
   const a = authorize(req);
   if (!a) return deny407(client);
   const { token } = a;
-  if ((active.get(token) || 0) >= PER_TOKEN) return client.end('HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n');
+  if ((active.get(token) || 0) >= PER_TOKEN) return client.end(TOO_MANY);
   const i = req.url.lastIndexOf(':');
   const host = req.url.slice(0, i), port = Number(req.url.slice(i + 1));
   if (blockedHost(a, host)) return client.end(BLOCKED_RESPONSE);
@@ -288,6 +291,8 @@ const onConnect = async (req, client, head) => {
     let up;
     try { up = await torConnect(torTarget(host, port), port); }
     catch (e) { return client.end(`HTTP/1.1 ${/^blocked_/.test(e.message) ? '403 Forbidden' : '502 Bad Gateway'}\r\nContent-Length: 0\r\n\r\n`); }
+    // The client may have gone while Tor was connecting; its 'close' has already fired.
+    if (client.destroyed) return up.destroy();
     client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
     if (head?.length) up.write(head);
     up.pipe(client); client.pipe(up);
@@ -300,6 +305,7 @@ const onConnect = async (req, client, head) => {
   let ip;
   try { ip = await resolveSafe(host, port); } catch { return client.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n'); }
   if (a.geo && geo && geo.blocksIp(ip)) { blockedCount.add(`t:${a.sid}`); return client.end(BLOCKED_RESPONSE); }
+  if (client.destroyed) return;
   const upstream = net.connect(port, ip, () => {
     client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
     if (head?.length) upstream.write(head);
@@ -315,6 +321,7 @@ const onRequest = async (req, res) => {
   const a = authorize(req);
   if (!a) { res.writeHead(407, { 'proxy-authenticate': 'Basic realm="VEIL"', 'content-length': 0 }); return res.end(); }
   const { token } = a;
+  if ((active.get(token) || 0) >= PER_TOKEN) { res.writeHead(429, { 'content-length': 0 }); return res.end(); }
   let target;
   try { target = new URL(req.url); } catch { res.writeHead(400); return res.end(); }
   if (target.protocol !== 'http:') { res.writeHead(400); return res.end(); }
@@ -328,11 +335,22 @@ const onRequest = async (req, res) => {
   const headers = { ...req.headers };
   delete headers['proxy-authorization']; delete headers['proxy-connection'];
   const via = a.tor ? { createConnection: (o, cb) => { torConnect(torHost, port).then((sk) => cb(null, sk), cb); } } : {};
-  const up = http.request({ host: ip || torHost, port, method: req.method, path: target.pathname + target.search, headers, ...via }, (r) => {
-    res.writeHead(r.statusCode, r.headers); r.pipe(res);
-  });
-  track(token, req.socket);
-  up.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end(); });
+  if (res.destroyed) return;
+  const bad = () => { if (!res.headersSent) res.writeHead(502); res.end(); };
+  let up;
+  // Both calls throw on headers or status codes Node refuses to send. Either side controls those,
+  // and an exception here would take the whole node down.
+  try {
+    up = http.request({ host: ip || torHost, port, method: req.method, path: target.pathname + target.search, headers, ...via }, (r) => {
+      r.on('error', () => res.destroy());
+      try { res.writeHead(r.statusCode, r.headers); } catch { r.destroy(); return bad(); }
+      r.pipe(res);
+    });
+  } catch { return bad(); }
+  track(token, res);
+  up.setTimeout(300_000, () => up.destroy());
+  up.on('error', bad);
+  res.once('close', () => up.destroy());
   req.pipe(up);
 };
 
@@ -448,7 +466,50 @@ const nft = (op, ip) => new Promise((resolve) => {
 });
 const KEY_RE = /^[A-Za-z0-9+/]{43}=$/;
 const IP_RE = /^10\.(66|70)\.\d{1,3}\.\d{1,3}$/;
-let peers = 0;
+// WireGuard / AmneziaWG peers added by the control server, each until its lease runs out: 15 minutes
+// for an app (renewed every 10), 7 days for a set-up file. Without this a key would work for ever.
+// PEERS_FILE lets a restarted agent keep expiring them; on a node it lives in /run, which is cleared
+// on reboot together with the interfaces' peers.
+const PEERS_FILE = env('PEERS_FILE', '');
+const PEER_GRACE_MS = Number(env('PEER_GRACE_MS', 30 * 60_000)); // a phone that slept through a renewal
+const peers = new Map();   // public key -> { ip, exp (0: no expiry given), block, geo }
+const applyPeer = ({ ip, block, geo: wantsGeo }) => {
+  if (block === false) unblocked.add(ip); else unblocked.delete(ip);
+  if (geo) { if (wantsGeo === true) geoPeers.add(ip); else geoPeers.delete(ip); }
+};
+if (PEERS_FILE) {
+  try {
+    for (const [key, p] of Object.entries(JSON.parse(readFileSync(PEERS_FILE, 'utf8')))) {
+      if (KEY_RE.test(key) && IP_RE.test(p?.ip || '')) { peers.set(key, p); applyPeer(p); }
+    }
+  } catch { /* first start */ }
+}
+function savePeers() {
+  if (!PEERS_FILE) return;
+  try {
+    writeFileSync(`${PEERS_FILE}.tmp`, JSON.stringify(Object.fromEntries(peers)), { mode: 0o600 });
+    renameSync(`${PEERS_FILE}.tmp`, PEERS_FILE);
+  } catch (e) { console.error(`peers: ${e.message}`); }
+}
+// A tunnel address now belongs to someone else: forget its previous key's settings.
+const forgetPeer = async (ip) => { await nft('delete', ip); unblocked.delete(ip); if (geo) geoPeers.delete(ip); };
+async function removePeer(key, ip) {
+  const [iface, tool] = peerIface(ip);
+  await run(['set', iface, 'peer', key, 'remove'], tool);
+  peers.delete(key);
+  // The address may already have been handed to a newer key, whose settings must stay.
+  if (IP_RE.test(ip || '') && ![...peers.values()].some((p) => p.ip === ip)) await forgetPeer(ip);
+}
+export async function expirePeers(now = Date.now()) {
+  let removed = 0;
+  for (const [key, p] of peers) {
+    if (!p.exp || p.exp + PEER_GRACE_MS > now) continue;
+    try { await removePeer(key, p.ip); removed++; } catch (e) { console.error(`peer expiry: ${e.message}`); } // tried again next minute
+  }
+  if (removed) savePeers();
+  return removed;
+}
+setInterval(expirePeers, 60_000).unref();
 const agentJson = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
 const agentHandler = async (req, res) => {
   if (req.headers.authorization !== `Bearer ${AGENT_SECRET}`) return agentJson(res, 401, { error: 'unauthorized' });
@@ -456,7 +517,7 @@ const agentHandler = async (req, res) => {
   try {
     if (req.method === 'GET' && req.url === '/health') {
       const services = await xrayServices();
-      const health = { node: NODE_ID, tunnels, peers, logins: bound.size, tor: !!TOR_SOCKS, blocklist: blocklist.size, blockedToday: blockedCount.total(), load: ((tunnels + (peers + bound.size) * 8) / CAPACITY) * 100, ...(services ? { services } : {}) };
+      const health = { node: NODE_ID, tunnels, peers: peers.size, logins: bound.size, tor: !!TOR_SOCKS, blocklist: blocklist.size, blockedToday: blockedCount.total(), load: ((tunnels + (peers.size + bound.size) * 8) / CAPACITY) * 100, ...(services ? { services } : {}) };
       if (geo) health.geo = { categories: geo.categories, domains: geo.domainRules, cidrs: geo.cidrRules };
       return agentJson(res, 200, health);
     }
@@ -466,16 +527,19 @@ const agentHandler = async (req, res) => {
       const [iface, tool] = peerIface(body.ip);
       await run(['set', iface, 'peer', body.publicKey, 'allowed-ips', `${body.ip}/32`], tool);
       await nft(body.tor === true ? 'add' : 'delete', body.ip);
-      if (body.block === false) unblocked.add(body.ip); else unblocked.delete(body.ip);
-      if (geo) { if (body.geo === true) geoPeers.add(body.ip); else geoPeers.delete(body.ip); }
-      peers++; return agentJson(res, 200, { ok: true, tor: body.tor === true });
+      // WireGuard moves an allowed address to the newest key, so older keys on it are dead.
+      for (const [key, p] of peers) if (p.ip === body.ip && key !== body.publicKey) peers.delete(key);
+      const peer = { ip: body.ip, exp: Number.isFinite(body.exp) ? body.exp : 0, block: body.block !== false, geo: body.geo === true };
+      peers.set(body.publicKey, peer);
+      applyPeer(peer);
+      savePeers();
+      return agentJson(res, 200, { ok: true, tor: body.tor === true });
     }
     if (req.method === 'POST' && req.url === '/peers/remove') {
       if (!KEY_RE.test(body.publicKey || '')) return agentJson(res, 400, { error: 'bad_input' });
-      const [iface, tool] = IP_RE.test(body.ip || '') ? peerIface(body.ip) : [WG_IFACE, 'wg'];
-      await run(['set', iface, 'peer', body.publicKey, 'remove'], tool);
-      if (IP_RE.test(body.ip || '')) { await nft('delete', body.ip); unblocked.delete(body.ip); if (geo) geoPeers.delete(body.ip); }
-      peers = Math.max(0, peers - 1); return agentJson(res, 200, { ok: true });
+      await removePeer(body.publicKey, IP_RE.test(body.ip || '') ? body.ip : peers.get(body.publicKey)?.ip);
+      savePeers();
+      return agentJson(res, 200, { ok: true });
     }
     // IKEv2 / OpenVPN login for one session. Settings changes apply at once to tunnels already up.
     if (req.method === 'POST' && req.url === '/accounts') {

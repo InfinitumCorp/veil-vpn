@@ -402,7 +402,7 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
         const ip = old && old.node === n.id && String(old.ip).startsWith(`${net}.`) ? String(old.ip) : await nextWgIp(db, n.id, net);
         // The same key moving between wg0 and awg0 on one node: drop it from the other interface first.
         if (old && old.node === n.id && String(old.ip) !== ip) await agent(n, 'POST', '/peers/remove', { publicKey: pub, ip: String(old.ip) }).catch(() => {});
-        await agent(n, 'POST', '/peers', { publicKey: pub, ip, tor, block, ...(geo && { geo: true }) });
+        await agent(n, 'POST', '/peers', { publicKey: pub, ip, tor, block, exp, ...(geo && { geo: true }) });
         await db.run(`INSERT INTO wg_peers (pubkey, sid, node, ip) VALUES (?, ?, ?, ?)
           ON CONFLICT (pubkey) DO UPDATE SET node = excluded.node, ip = excluded.ip, sid = excluded.sid`, pub, s.id, n.id, ip);
         const cfg = mode === 'amneziawg' ? n.awg : n.wg;

@@ -429,6 +429,7 @@ DNS_LISTEN=10.66.0.1:53
 DNS_UPSTREAM=127.0.0.1:5335
 BLOCKLIST=${APP_DIR}/node/blocklist.txt,/var/lib/veil/blocklist-extra.txt
 ACCOUNTS_FILE=/var/lib/veil/accounts.json
+PEERS_FILE=/run/veil-peers.json
 HOOK_PORT=9102
 EOF
 [ "$TOR" = 1 ] && echo "TOR_SOCKS=127.0.0.1:9050" >> /etc/veil-node.env

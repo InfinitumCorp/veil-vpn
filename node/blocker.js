@@ -82,15 +82,18 @@ export function startDnsFilter({ listen, upstream, list, counter, allows, geoMat
   const [uh, up] = [upstream.slice(0, upstream.lastIndexOf(':')), Number(upstream.slice(upstream.lastIndexOf(':') + 1))];
   const sock = dgram.createSocket('udp4');
   sock.on('message', (msg, rinfo) => {
+    if (!rinfo.port) return;   // send() throws on port 0, and a tunnel client can forge it
     const name = queryName(msg);
     if (name && !allows(rinfo.address) && blockedName(name, rinfo.address)) {
       counter.add(rinfo.address);
       return sock.send(nxdomain(msg), rinfo.port, rinfo.address);
     }
     const fwd = dgram.createSocket('udp4');
-    const t = setTimeout(() => fwd.close(), 4000);
-    fwd.on('message', (reply) => { clearTimeout(t); sock.send(reply, rinfo.port, rinfo.address); fwd.close(); });
-    fwd.on('error', () => { clearTimeout(t); fwd.close(); });
+    let open = true;
+    const done = () => { if (open) { open = false; clearTimeout(t); fwd.close(); } };  // close() twice throws
+    const t = setTimeout(done, 4000);
+    fwd.on('message', (reply) => { if (open) { done(); sock.send(reply, rinfo.port, rinfo.address); } });
+    fwd.on('error', done);
     fwd.send(msg, up, uh);
   });
   // DNS over TCP (used for large answers): same rules, messages carry a 2-byte length prefix.
@@ -103,7 +106,7 @@ export function startDnsFilter({ listen, upstream, list, counter, allows, geoMat
       while (buf.length >= 2 && buf.length >= 2 + buf.readUInt16BE(0)) {
         const msg = buf.subarray(2, 2 + buf.readUInt16BE(0)); buf = buf.subarray(2 + msg.length);
         const name = queryName(msg);
-        const ip = c.remoteAddress.replace(/^::ffff:/, '');
+        const ip = String(c.remoteAddress || '').replace(/^::ffff:/, '');
         if (name && !allows(ip) && blockedName(name, ip)) { counter.add(ip); c.write(framed(nxdomain(msg))); continue; }
         const up = net.connect(uport, uh, () => up.write(framed(msg)));
         let ub = Buffer.alloc(0);
