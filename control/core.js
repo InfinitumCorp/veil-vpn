@@ -188,10 +188,25 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     for (let i = 2; i < 65_000; i++) { const ip = `${net}.${i >> 8}.${i & 255}`; if (!used.has(ip) && skip-- <= 0) return ip; }
     fail(503, 'server_full');
   }
+  // Whether wg_peers has `exp` and `manual`. The API can be deployed before the database migration
+  // that adds them; until then VPN connections keep working, without the cap and the clean-up.
+  let leaseColumns = false;
+  async function hasLeases(db) {
+    if (leaseColumns) return true;
+    try { await db.get('SELECT exp, manual FROM wg_peers LIMIT 1'); return (leaseColumns = true); }
+    catch (e) {
+      if (!/column/i.test(e.message)) throw e;
+      log.error('wg_peers has no lease columns: apply supabase/migrations/20261211_veil_peer_leases.sql');
+      return false;
+    }
+  }
   // `peer` is { pubkey, sid, node, ip, exp, manual }; manual: a 7-day set-up for another device.
-  const savePeer = (db, p) => db.run(`INSERT INTO wg_peers (pubkey, sid, node, ip, exp, manual) VALUES (?, ?, ?, ?, ?, ?)
-    ON CONFLICT (pubkey) DO UPDATE SET node = excluded.node, ip = excluded.ip, sid = excluded.sid, exp = excluded.exp, manual = excluded.manual`,
-    p.pubkey, p.sid, p.node, p.ip, p.exp, p.manual);
+  const savePeer = async (db, p) => ((await hasLeases(db))
+    ? db.run(`INSERT INTO wg_peers (pubkey, sid, node, ip, exp, manual) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT (pubkey) DO UPDATE SET node = excluded.node, ip = excluded.ip, sid = excluded.sid, exp = excluded.exp, manual = excluded.manual`,
+      p.pubkey, p.sid, p.node, p.ip, p.exp, p.manual)
+    : db.run(`INSERT INTO wg_peers (pubkey, sid, node, ip) VALUES (?, ?, ?, ?)
+        ON CONFLICT (pubkey) DO UPDATE SET node = excluded.node, ip = excluded.ip, sid = excluded.sid`, p.pubkey, p.sid, p.node, p.ip));
   // Tells the node to forget a key, then forgets it here. A node that cannot be reached drops
   // the key by itself when its lease runs out.
   async function dropPeer(db, p) {
@@ -201,6 +216,7 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
   }
   // Makes room for `pubkey` when the session is at its limit: the leases ending soonest go first.
   async function trimPeers(db, sid, pubkey) {
+    if (!(await hasLeases(db))) return;
     const others = await db.all('SELECT pubkey, node, ip FROM wg_peers WHERE sid = ? AND pubkey != ? ORDER BY exp', sid, pubkey);
     for (const p of others.slice(0, Math.max(0, others.length - MAX_PEERS + 1))) await dropPeer(db, p);
   }
@@ -208,7 +224,7 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
   // exp 0 means the row predates leases and its end is unknown.
   async function purgeLeases(db, now = Date.now()) {
     const before = now - 86_400_000;
-    const peers = (await db.run('DELETE FROM wg_peers WHERE exp > 0 AND exp < ?', before)).changes;
+    const peers = (await hasLeases(db)) ? (await db.run('DELETE FROM wg_peers WHERE exp > 0 AND exp < ?', before)).changes : 0;
     const conns = (await db.run('DELETE FROM conns WHERE exp < ?', before)).changes;
     return { peers, conns };
   }
@@ -453,7 +469,8 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
         const pub = String(body.publicKey || '');
         if (!/^[A-Za-z0-9+/]{43}=$/.test(pub)) fail(400, 'bad_public_key');
         const net = WG_NET[mode];
-        const old = await db.get('SELECT pubkey, sid, node, ip, exp, manual FROM wg_peers WHERE pubkey = ?', pub);
+        const columns = (await hasLeases(db)) ? 'pubkey, sid, node, ip, exp, manual' : 'pubkey, sid, node, ip';
+        const old = await db.get(`SELECT ${columns} FROM wg_peers WHERE pubkey = ?`, pub);
         const keep = old && old.node === n.id && String(old.ip).startsWith(`${net}.`) ? String(old.ip) : null;
         if (!old || old.sid !== s.id) await trimPeers(db, s.id, pub);
         const ip = await reserveWgIp(db, { pubkey: pub, sid: s.id, node: n.id, exp, manual: manual ? 1 : 0 }, net, keep);
@@ -487,7 +504,8 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       const cn = c && (c.mode === 'ikev2' || c.mode === 'openvpn') && NODES.find((x) => x.id === c.node);
       if (cn) await agent(cn, 'POST', '/accounts/remove', { user: account(s, cn).user }).catch(() => {});
       // The same goes for WireGuard: only this device's own keys, not the set-up files made for others.
-      for (const p of await db.all('SELECT pubkey, node, ip FROM wg_peers WHERE sid = ? AND manual = 0', s.id)) await dropPeer(db, p);
+      const ownOnly = (await hasLeases(db)) ? ' AND manual = 0' : '';
+      for (const p of await db.all(`SELECT pubkey, node, ip FROM wg_peers WHERE sid = ?${ownOnly}`, s.id)) await dropPeer(db, p);
       return { ok: true };
     },
 
@@ -524,7 +542,8 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       const n = NODES.find((x) => x.id === c.node);
       if (!n) return { blocked: 0, connected: false };
       const p = new URLSearchParams({ sid: hash(s.id).slice(0, 16) });
-      const wg = await db.get('SELECT ip FROM wg_peers WHERE sid = ? AND node = ? ORDER BY manual, exp DESC LIMIT 1', s.id, n.id);
+      const own = (await hasLeases(db)) ? 'ORDER BY manual, exp DESC' : '';
+      const wg = await db.get(`SELECT ip FROM wg_peers WHERE sid = ? AND node = ? ${own} LIMIT 1`, s.id, n.id);
       if (wg) p.set('ip', String(wg.ip));
       if (c.mode === 'ikev2' || c.mode === 'openvpn') p.set('acct', account(s, n).user);
       try { const r = await agent(n, 'GET', `/blocked?${p}`); return { blocked: Number(r.blocked) || 0, connected: true }; }
