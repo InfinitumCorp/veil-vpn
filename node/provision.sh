@@ -413,6 +413,8 @@ echo "==> VEIL node service"
 id veil >/dev/null 2>&1 || useradd --system --home "$APP_DIR" --shell /usr/sbin/nologin veil
 mkdir -p "$APP_DIR"
 cp -r "$(dirname "$0")/../node" "$(dirname "$0")/../shared" "$APP_DIR/"
+# node.js encrypts its accounts file with the vendored inf512 library; without it the agent cannot start.
+cp -r "$(dirname "$0")/../third_party" "$APP_DIR/"
 printf '{"type":"module"}\n' > "$APP_DIR/package.json"
 cat > /etc/veil-node.env <<EOF
 NODE_ENV=production
