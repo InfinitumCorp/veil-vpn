@@ -70,6 +70,13 @@ or a LAN address. The local node blocks private addresses unless `ALLOW_PRIVATE=
   pair is made on the device with WebCrypto X25519; only the public key is sent), an OpenVPN
   `.ovpn` with a login, or IKEv2 details. Set-ups last 7 days and earn nothing. Disconnecting in
   the app also removes WireGuard set-ups made from the same session.
+- **WireGuard / AmneziaWG leases:** the node removes a peer 30 minutes (`PEER_GRACE_MS`) after its
+  lease ends: 15 minutes for the app, 7 days for a set-up file. `PEERS_FILE` (set by `provision.sh`)
+  keeps the leases across an agent restart. Existing servers need the new node code, and that
+  variable in `/etc/veil-node.env`.
+- **Agent relay** (`/agent/<node id>/<path>` on the Worker): for an operator who cannot reach a
+  node's agent port. Send `AGENT_SECRET`, or a `PUBLIC_AGENT` secret of 24+ characters, as
+  `Authorization: Bearer …` or `?public=…`.
 - **No logs:** OpenVPN runs with `verb 0` and without its status file; charon logs errors only, to
   the in-memory journal.
 
