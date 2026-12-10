@@ -18,8 +18,9 @@
 //
 // Request `req`: { method, path, query: URLSearchParams, header(name), ip }. `ip` is used only as an
 // in-memory rate-limit key and for the daily-keyed network hash in fraud.js; it is never stored.
-import { randomBytes, randomInt, createHash, createHmac } from 'node:crypto';
+import { randomBytes, randomInt, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { sign, verify } from '../shared/token.js';
+import { networkOf } from '../shared/ip.js';
 import { modesOf, clientBundle, serviceBlocks, PROXY_MODES, responseKey, issues } from '../shared/proxyproto.js';
 import { createFraud } from './fraud.js';
 import { createAtRest } from './atrest.js';
@@ -30,6 +31,8 @@ const fail = (code, msg) => { throw new HttpError(code, msg); };
 export const day = (t = Date.now()) => new Date(t).toISOString().slice(0, 10);
 const hash = (s) => createHash('sha256').update(s).digest('hex');
 const num = (v) => Number(v ?? 0);
+// Compares secrets in constant time, so response timing says nothing about how much matched.
+const sameSecret = (a, b) => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
 
 export const CORS = {
   'access-control-allow-origin': '*',
@@ -133,7 +136,7 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     const m = /^Bearer ([A-Za-z0-9_-]{16,64})\.([A-Za-z0-9_-]{32,64})$/.exec(req.header('authorization') || '');
     if (!m) fail(401, 'unauthorized');
     const s = await db.get('SELECT id, key_hash, wallet, wallet_tag, device_hash, account, premium_until FROM sessions WHERE id = ?', m[1]);
-    if (!s || s.key_hash !== hash(m[2])) fail(401, 'unauthorized');
+    if (!s || !sameSecret(s.key_hash, hash(m[2]))) fail(401, 'unauthorized');
     if (CID_REQUIRED && !s.account) fail(401, 'sign_in_required');
     await fraud.observe(db, req, s);
     return s;
@@ -177,7 +180,7 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
   // SQL that selects every session of this person (all their signed-in devices), or just this one.
   const mine = (s) => (s.account ? ['sid IN (SELECT id FROM sessions WHERE account = ?)', s.account] : ['sid = ?', s.id]);
 
-  const admin = (req) => { if ((req.header('authorization') || '') !== `Bearer ${ADMIN_KEY}`) fail(401, 'unauthorized'); };
+  const admin = (req) => { if (!sameSecret(req.header('authorization') || '', `Bearer ${ADMIN_KEY}`)) fail(401, 'unauthorized'); };
 
   // ---------- domain ----------
   // WireGuard peers get 10.66.0.0/16 (wg0); AmneziaWG peers 10.70.0.0/16 (awg0). 10.67-10.69 are IKEv2 / OpenVPN.
@@ -358,7 +361,8 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     // { cid_token } is an optional Cumulus ID access token. Without one the session is anonymous
     // (refused only when CID_REQUIRED=1).
     'POST /v1/session': async (db, req, body) => {
-      limit(`s:${req.ip}`, 10, 3_600_000);
+      // One IPv6 customer holds a whole /64 of addresses, so that is what gets the limit.
+      limit(`s:${String(req.ip).includes(':') ? networkOf(req.ip, 4) : req.ip}`, 10, 3_600_000);
       const cidToken = body.cid_token ?? null;
       if (cidToken == null && CID_REQUIRED) fail(401, 'sign_in_required');
       const account = cidToken == null ? null : await cidAccount(cidToken);

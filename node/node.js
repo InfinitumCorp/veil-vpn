@@ -20,6 +20,7 @@ import { sealXts, openXts } from '../third_party/inf512-v1/dist/index.js';
 import { execFile } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { verify } from '../shared/token.js';
+import { ipv6Groups } from '../shared/ip.js';
 import { loadBlocklist, isBlocked, createCounter, startDnsFilter } from './blocker.js';
 import { openGeo } from './geo.js';
 
@@ -84,24 +85,6 @@ for (const [k, v] of Object.entries({ TOKEN_SECRET, AGENT_SECRET })) {
 const v4 = (ip) => ip.split('.').reduce((a, o) => (a << 8) + Number(o), 0) >>> 0;
 const inV4 = (ip, base, bits) => (v4(ip) >>> (32 - bits)) === (v4(base) >>> (32 - bits));
 const PRIVATE_V4 = [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16], ['224.0.0.0', 4], ['240.0.0.0', 4]];
-function ipv6Groups(ip) {
-  let s = String(ip).toLowerCase().replace(/%.*$/, '');
-  const v4 = /(\d+\.\d+\.\d+\.\d+)$/.exec(s);
-  if (v4) {
-    const p = v4[1].split('.').map(Number);
-    if (p.length !== 4 || p.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
-    s = s.slice(0, -v4[1].length) + `${((p[0] << 8) | p[1]).toString(16)}:${((p[2] << 8) | p[3]).toString(16)}`;
-  }
-  const parts = s.split('::');
-  if (parts.length > 2) return null;
-  const head = parts[0] ? parts[0].split(':') : [];
-  const tail = parts.length === 2 && parts[1] ? parts[1].split(':') : [];
-  const missing = 8 - head.length - tail.length;
-  if (parts.length === 1 ? head.length !== 8 : missing < 1) return null;
-  const raw = [...head, ...(parts.length === 2 ? Array(missing).fill('0') : []), ...tail];
-  if (raw.length !== 8 || raw.some((h) => !/^[0-9a-f]{1,4}$/.test(h))) return null;
-  return raw.map((h) => parseInt(h, 16));
-}
 const embeddedV4 = (g, i) => `${g[i] >> 8}.${g[i] & 255}.${g[i + 1] >> 8}.${g[i + 1] & 255}`;
 const isPrivate = (ip) => {
   if (net.isIPv4(ip)) return PRIVATE_V4.some(([b, n]) => inV4(ip, b, n));
@@ -512,7 +495,7 @@ export async function expirePeers(now = Date.now()) {
 setInterval(expirePeers, 60_000).unref();
 const agentJson = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
 const agentHandler = async (req, res) => {
-  if (req.headers.authorization !== `Bearer ${AGENT_SECRET}`) return agentJson(res, 401, { error: 'unauthorized' });
+  if (!sameText(req.headers.authorization || '', `Bearer ${AGENT_SECRET}`)) return agentJson(res, 401, { error: 'unauthorized' });
   const body = await new Promise((r) => { let s = ''; req.on('data', (c) => { s += c; if (s.length > 4096) req.destroy(); }); req.on('end', () => { try { r(s ? JSON.parse(s) : {}); } catch { r({}); } }); });
   try {
     if (req.method === 'GET' && req.url === '/health') {

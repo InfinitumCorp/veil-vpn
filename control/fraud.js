@@ -6,6 +6,7 @@
 // Every function takes the database adapter `db` first (see core.js), so the same rules run on
 // SQLite (Node server) and Postgres (Cloudflare Worker + Supabase).
 import { createHmac } from 'node:crypto';
+import { networkOf } from '../shared/ip.js';
 
 const FLAG_BLOCKS = new Set(['shared_token', 'untrusted_device', 'banned']);
 
@@ -33,11 +34,7 @@ export function createFraud({ secret, maxMinutes, env }) {
   }
 
   // Network tag: keyed hash of the address prefix, key rotated daily. `req.ip` is never stored.
-  function netTag(req, d = day()) {
-    const ip = String(req.ip || '').replace(/^::ffff:/, '');
-    const prefix = ip.includes(':') ? ip.split(':').slice(0, 3).join(':') : ip.split('.').slice(0, 3).join('.');
-    return mac(`${secret}:net:${d}`, prefix);
-  }
+  const netTag = (req, d = day()) => mac(`${secret}:net:${d}`, networkOf(req.ip));
 
   // Reads the device headers sent by every client and binds the first device ID seen to the session.
   // A different device later using the same token means the token was copied: flag it.
