@@ -90,7 +90,9 @@ class VeilService : Service() {
             goForeground("Switching to a protocol this network allows…"); lastShown = ""
             val err = runCatching { Vpn.fallBack(this@VeilService) }.exceptionOrNull()
             if (err != null) {
-                if (giveUpOnFailure) giveUp((err as? ApiError)?.code ?: "handshake_timeout")
+                // not_connected: the user disconnected meanwhile, so there is nothing to report.
+                val code = (err as? ApiError)?.code ?: "handshake_timeout"
+                if (giveUpOnFailure && code != "not_connected") giveUp(code)
                 return false
             }
             delay(2_000)

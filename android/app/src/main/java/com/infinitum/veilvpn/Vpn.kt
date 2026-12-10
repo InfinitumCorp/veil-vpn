@@ -132,6 +132,7 @@ object Vpn {
     /** Switches this connection from WireGuard to Xray, and remembers the choice for a day once it connects. */
     @Synchronized
     fun fallBack(ctx: Context) {
+        if (state == "off") throw ApiError("not_connected")
         val serverId = server ?: throw ApiError("no_server")
         val prefs = ctx.getSharedPreferences("veil", Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
@@ -199,6 +200,9 @@ object Vpn {
 
     @Synchronized
     fun connect(ctx: Context, serverId: String, reconnect: Boolean = false) {
+        // The user may have disconnected while the caller was waiting on the network (a heartbeat answered
+        // not_connected, say). A renewal must never bring the tunnel back.
+        if (reconnect && state == "off") throw ApiError("not_connected")
         if (!reconnect) { state = "connecting"; since = 0L }
         server = serverId
         lastError = null
