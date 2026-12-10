@@ -162,3 +162,12 @@ test('a request path that is not a valid URL gets an answer instead of stopping 
   assert.match(reply, /^HTTP\/1\.1 400/);
   assert.equal((await call('/healthz')).status, 200);
 });
+
+test('payouts voided by a ban drop out of the lifetime total', async () => {
+  const t = await session();
+  accrue(t, '2026-01-05', 5);
+  assert.equal((await call('/v1/me', { token: t })).body.lifetime, 5);
+  await call('/admin/fraud/ban', { method: 'POST', admin: true, body: { sid: sid(t) } });
+  const me = (await call('/v1/me', { token: t })).body;
+  assert.deepEqual([me.lifetime, me.claimable, me.pending], [0, 0, 0]);
+});

@@ -268,7 +268,7 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     const minutes = num((await db.get(`SELECT COALESCE(SUM(minutes), 0) AS m FROM usage WHERE ${scope} AND day = ?`, key, day())).m);
     const t = { minutes: Math.min(minutes, MAX_MIN) };
     const acc = num((await db.get(`SELECT COALESCE(SUM(base_veil + pool_veil), 0) AS v FROM payouts WHERE ${scope} AND status = 'accrued'`, key)).v);
-    const life = num((await db.get(`SELECT COALESCE(SUM(base_veil + pool_veil), 0) AS v FROM payouts WHERE ${scope}`, key)).v);
+    const life = num((await db.get(`SELECT COALESCE(SUM(base_veil + pool_veil), 0) AS v FROM payouts WHERE ${scope} AND status != 'void'`, key)).v);
     const base = t.minutes * RATE_PER_MIN;
     const c = await db.get('SELECT node, mode, exp FROM conns WHERE sid = ?', s.id);
     // The stored wallet is an inf512-v1 envelope when a master key is set; the member sees the address.
