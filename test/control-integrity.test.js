@@ -171,3 +171,20 @@ test('payouts voided by a ban drop out of the lifetime total', async () => {
   const me = (await call('/v1/me', { token: t })).body;
   assert.deepEqual([me.lifetime, me.claimable, me.pending], [0, 0, 0]);
 });
+
+test('one ad ticket counts one view, however often it is sent', async (ctx) => {
+  const t = await session();
+  const finish = async (ticket) => control.handle(slowDb, { method: 'POST', path: '/v1/pass/finish', query: new URLSearchParams(), ip: '198.51.100.10',
+    header: (k) => (k === 'authorization' ? `Bearer ${t}` : undefined) }, async () => ({ ticket }));
+  const { ticket } = (await call('/v1/pass/start', { method: 'POST', token: t })).body;
+  ctx.mock.timers.enable({ apis: ['Date'], now: Date.now() + 20_000 });
+  const views = () => db.prepare('SELECT COALESCE(SUM(views), 0) AS v FROM member_ads WHERE sid = ?').get(sid(t)).v;
+  assert.equal((await finish(ticket))[0], 200);
+  assert.equal(views(), 1);
+  ctx.mock.timers.tick(5 * 60_000);   // past the two-minute window that catches double taps
+  control.sweep();
+  const again = await finish(ticket);
+  assert.equal(again[0], 200);
+  assert.ok(again[1].pass);
+  assert.equal(views(), 1);
+});

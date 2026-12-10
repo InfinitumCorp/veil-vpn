@@ -89,11 +89,13 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
   const buckets = new Map();  // rate limits; client IPs are only transient keys
   const hold = new Map();     // sid -> reason the last minute was not credited
   const adSeen = new Map();   // `${sid}:${ad}:${kind}` -> ms, dedupes repeated events
+  const usedTickets = new Map(); // ad ticket -> when it expires; each pays for one view
   let swept = Date.now();
   function sweep(now = Date.now()) {
     swept = now;
     for (const [k, b] of buckets) if (now - b.t > 3_600_000) buckets.delete(k);
     for (const [k, t] of adSeen) if (now - t > 120_000) adSeen.delete(k);
+    for (const [k, exp] of usedTickets) if (exp <= now) usedTickets.delete(k);
     if (hold.size > 50_000) hold.clear();
   }
   const limit = (key, max, windowMs) => {
@@ -414,7 +416,11 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       if (!t || t.typ !== 'adticket' || t.sid !== hash(s.id).slice(0, 16)) fail(400, 'bad_ticket');
       if (now - t.t < PASS_AD_MS - 1000) fail(425, 'ad_not_finished');
       const a = ADS.find((x) => x.id === t.ad);
-      if (a) await countAd(db, s, a, 'view').catch(() => {});
+      // Sending a ticket again (a retry after a lost answer) still gets a pass, but counts no second view.
+      if (a && !usedTickets.has(body.ticket)) {
+        usedTickets.set(body.ticket, t.exp);
+        await countAd(db, s, a, 'view').catch(() => {});
+      }
       const exp = now + PASS_MS;
       return { pass: sign({ typ: 'pass', sid: hash(s.id).slice(0, 16), exp }, TOKEN_SECRET), exp };
     },
