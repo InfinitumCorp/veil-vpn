@@ -46,3 +46,6 @@ script/__pycache__/
 
 # Local verification state (script/local-control.mjs)
 .verify*
+
+# Scratch module loaders used to run tests without an install
+.tmp-loader/
