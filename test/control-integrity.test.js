@@ -1,0 +1,83 @@
+// Money paths of the control API: payouts can be settled, and parallel requests cannot earn twice.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { randomBytes } from 'node:crypto';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+const dir = mkdtempSync(path.join(tmpdir(), 'veil-money-'));
+const ADMIN = 'test-admin-key-0123456789abcdef';
+Object.assign(process.env, {
+  NODE_ENV: 'development', TOKEN_SECRET: 'test-token-secret-0123456789abcdef', AGENT_SECRET: 'test-agent-secret-0123456789abcdef',
+  ADMIN_KEY: ADMIN, DB_PATH: path.join(dir, 'veil.db'), NODES_FILE: path.join(dir, 'nodes.json'), BILLING_ME_URL: '',
+  INF512_MASTER_KEY: randomBytes(64).toString('hex'), CID_ISSUER: 'http://127.0.0.1:19702',
+});
+writeFileSync(process.env.NODES_FILE, JSON.stringify([{ id: 'a', city: 'A', country: 'A', flag: 'a', region: 'global', agentUrl: 'http://127.0.0.1:19703', proxy: { scheme: 'http', host: '127.0.0.1', port: 1 } }]));
+
+let server, db, control, issuer;
+const call = async (p, { method = 'GET', body, token, admin, device } = {}) => {
+  const r = await fetch(`http://127.0.0.1:19701${p}`, { method, body: body && JSON.stringify(body), headers: {
+    ...(token && { authorization: `Bearer ${token}` }), ...(admin && { authorization: `Bearer ${ADMIN}` }),
+    ...(device && { 'x-veil-device': device }),
+  } });
+  return { status: r.status, body: await r.json() };
+};
+const session = async (cid) => (await call('/v1/session', { method: 'POST', body: cid ? { cid_token: `${cid}-0123456789012345678901234567` } : {} })).body.token;
+const sid = (token) => token.split('.')[0];
+const accrue = (token, day, veil) => db.prepare(`INSERT INTO payouts (sid, day, minutes, base_veil, pool_usd, pool_veil, status) VALUES (?, ?, 10, ?, 0, 0, 'accrued')`).run(sid(token), day, veil);
+
+before(async () => {
+  issuer = http.createServer((req, res) => res.end(JSON.stringify({ cid: req.headers.authorization.split(' ')[1].split('-')[0] })));
+  await new Promise((r) => issuer.listen(19702, '127.0.0.1', r));
+  const c = await import('../control/server.js');
+  server = await c.start(19701);
+  db = c.db;
+  control = c.__control;
+});
+after(() => { server.close(); server.closeAllConnections(); issuer.close(); db.close(); rmSync(dir, { recursive: true, force: true }); });
+
+test('the settlement queue decrypts every claim: signed in, anonymous, and claimed more than once', async () => {
+  const WALLET_A = '7'.repeat(40), WALLET_B = '9'.repeat(40);
+  const phone = await session('alice'), laptop = await session('alice'), anon = await session();
+  const anon2 = await session();
+  for (const [t, w] of [[phone, WALLET_A], [anon, WALLET_B], [anon2, WALLET_B]]) {
+    assert.equal((await call('/v1/wallet', { method: 'POST', token: t, body: { address: w } })).status, 200);
+  }
+  accrue(phone, '2026-01-01', 1); accrue(laptop, '2026-01-02', 2); accrue(anon, '2026-01-01', 4); accrue(anon2, '2026-01-01', 8);
+  for (const t of [phone, anon, anon2]) assert.equal((await call('/v1/claim', { method: 'POST', token: t })).status, 200);
+  const q = await call('/admin/settlement-queue', { admin: true });
+  assert.equal(q.status, 200, JSON.stringify(q.body));
+  assert.deepEqual(q.body.queue.map((r) => [r.wallet, r.veil, r.epochs]).sort(), [[WALLET_A, 3, 2], [WALLET_B, 12, 2]]);
+});
+
+// Production talks to Postgres over a network, so requests interleave between queries. SQLite
+// answers at once; this adapter adds the gap.
+const slow = (fn) => new Promise((r) => setTimeout(r, 2)).then(fn);
+const slowDb = {
+  get: (q, ...v) => slow(() => db.prepare(q).get(...v)),
+  all: (q, ...v) => slow(() => db.prepare(q).all(...v)),
+  run: (q, ...v) => slow(() => ({ changes: Number(db.prepare(q).run(...v).changes) })),
+};
+const inParallel = (n, path, token, body, headers = {}) => Promise.all(Array.from({ length: n }, () => control.handle(slowDb, {
+  method: 'POST', path, query: new URLSearchParams(), ip: '198.51.100.9',
+  header: (k) => ({ authorization: `Bearer ${token}`, ...headers })[k],
+}, async () => body)));
+
+test('heartbeats sent at the same moment earn one minute', async () => {
+  const t = await session();
+  const headers = { 'x-veil-device': 'device-parallel-heartbeat' };
+  db.prepare('INSERT INTO conns (sid, node, mode, exp) VALUES (?, ?, ?, ?)').run(sid(t), 'a', 'proxy', Date.now() + 600_000);
+  const all = await inParallel(8, '/v1/heartbeat', t, { active: true }, headers);
+  assert.equal(all.filter(([, b]) => b.credited).length, 1);
+  assert.equal(db.prepare('SELECT minutes FROM usage WHERE sid = ?').get(sid(t)).minutes, 1);
+});
+
+test('the same ad event sent at the same moment counts once', async () => {
+  const t = await session();
+  const ad = (await call('/v1/ads')).body.id;
+  const all = await inParallel(8, '/v1/ads/event', t, { ad, kind: 'view' });
+  assert.equal(all.filter(([, b]) => b.counted).length, 1);
+  assert.equal(db.prepare('SELECT views FROM member_ads WHERE sid = ?').get(sid(t)).views, 1);
+});

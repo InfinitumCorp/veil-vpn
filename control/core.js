@@ -227,6 +227,17 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     };
   }
 
+  // The address in a queued payout. /v1/claim binds it to the Cumulus ID account when there is
+  // one, otherwise to the session. A row that cannot be opened must not hide the rest of the queue.
+  function openClaim({ sid, wallet, account }) {
+    for (const scope of [account, sid]) {
+      if (!scope) continue;
+      try { return atrest.openPayout(scope, wallet); } catch { /* bound to the other id */ }
+    }
+    log.error(`payout wallet for session ${sid} could not be decrypted`);
+    return null;
+  }
+
   async function poolStats(db, d = day()) {
     const u = await db.get('SELECT COUNT(*) AS members, COALESCE(SUM(minutes), 0) AS minutes FROM usage WHERE day = ? AND minutes > 0', d);
     const r = (await db.get('SELECT estimated_usd, reported_usd FROM revenue WHERE day = ?', d)) || { estimated_usd: 0, reported_usd: null };
@@ -265,10 +276,10 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
   async function countAd(db, s, a, kind) {
     const k = `${s.id}:${a.id}:${kind}`;
     if (adSeen.has(k)) return { counted: false };
+    adSeen.set(k, Date.now()); // claimed before the first await, so a parallel copy sees it
     const d = day();
-    const blocked = await fraud.adBlock(db, s, kind, d);
-    if (blocked) return { counted: false, reason: blocked };
-    adSeen.set(k, Date.now());
+    const blocked = await fraud.adBlock(db, s, kind, d).catch((e) => { adSeen.delete(k); throw e; });
+    if (blocked) { adSeen.delete(k); return { counted: false, reason: blocked }; }
     const v = kind === 'view' ? 1 : 0, c = kind === 'click' ? 1 : 0;
     const usd = kind === 'view' ? CPM_USD / 1000 : CPC_USD;
     await db.run(`INSERT INTO ad_stats (day, ad, views, clicks) VALUES (?, ?, ?, ?)
@@ -440,10 +451,13 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       if (body.active === true && now - t.last_beat >= 55_000 && t.minutes < MAX_MIN) {
         reason = await fraud.earnBlock(db, req, s, day());
         if (!reason) {
-          await db.run(`INSERT INTO usage (sid, day, minutes, last_beat) VALUES (?, ?, 1, ?)
-            ON CONFLICT (sid, day) DO UPDATE SET minutes = usage.minutes + 1, last_beat = excluded.last_beat`, s.id, day(), now);
-          await fraud.credited(db, req, s, day());
-          credited = true;
+          // The 55 s and daily limits are repeated inside the write: parallel heartbeats all
+          // read the same row above, and only one of them may add the minute.
+          const w = await db.run(`INSERT INTO usage (sid, day, minutes, last_beat) VALUES (?, ?, 1, ?)
+            ON CONFLICT (sid, day) DO UPDATE SET minutes = usage.minutes + 1, last_beat = excluded.last_beat
+            WHERE usage.last_beat <= ? AND usage.minutes < ?`, s.id, day(), now, now - 55_000, MAX_MIN);
+          credited = w.changes > 0;
+          if (credited) await fraud.credited(db, req, s, day());
         }
         if (reason) hold.set(s.id, reason); else hold.delete(s.id);
       }
@@ -570,18 +584,18 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
 
     'GET /admin/settlement-queue': async (db, req) => {
       admin(req);
-      // Group by the keyed wallet tag (stable across rows); each group carries one sample
-      // envelope plus its info binding so the settlement job can recover the address.
-      const queue = await db.all(`SELECT p.wallet_tag AS tag, MIN(p.wallet) AS sample,
-        (SELECT sid FROM payouts q WHERE q.wallet_tag = p.wallet_tag AND q.status = 'queued' LIMIT 1) AS "sampleSid",
-        ROUND(SUM(p.base_veil + p.pool_veil), 6) AS veil, COUNT(*) AS epochs
-        FROM payouts p WHERE p.status = 'queued' GROUP BY p.wallet_tag`);
-      return {
-        queue: queue.map((r) => ({
-          wallet: r.tag ? atrest.openPayout(r.sampleSid, r.sample) : null,
-          veil: num(r.veil), epochs: num(r.epochs),
-        })),
-      };
+      // Group by the keyed wallet tag (stable across claims; rows queued before tags existed hold
+      // the plain address). One row per group is opened to recover the address.
+      const groups = await db.all(`SELECT COALESCE(wallet_tag, wallet) AS tag, ROUND(SUM(base_veil + pool_veil), 6) AS veil, COUNT(*) AS epochs
+        FROM payouts WHERE status = 'queued' GROUP BY COALESCE(wallet_tag, wallet)`);
+      const queue = [];
+      for (const g of groups) {
+        // The envelope and the id it is bound to must come from the same row.
+        const row = g.tag == null ? null : await db.get(`SELECT p.sid, p.wallet, s.account FROM payouts p LEFT JOIN sessions s ON s.id = p.sid
+          WHERE p.status = 'queued' AND COALESCE(p.wallet_tag, p.wallet) = ? LIMIT 1`, g.tag);
+        queue.push({ wallet: row ? openClaim(row) : null, veil: num(g.veil), epochs: num(g.epochs) });
+      }
+      return { queue };
     },
   };
 
