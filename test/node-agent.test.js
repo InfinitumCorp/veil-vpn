@@ -96,3 +96,11 @@ test('the DNS filter survives forwarding timeouts and answers blocked names', as
   assert.equal(reply[3] & 0x0f, 3);
   client.close(); filter.close();
 });
+
+test('a hook call with an empty or null body is refused, not a crash', async () => {
+  for (const body of ['null', '', '7']) {
+    const r = await fetch('http://127.0.0.1:19602/bind', { method: 'POST', body });
+    assert.equal(r.status, 400, `body ${JSON.stringify(body)}`);
+  }
+  assert.equal((await health()).node, 'agent-test');
+});

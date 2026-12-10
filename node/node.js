@@ -422,7 +422,7 @@ const hookHandler = async (req, res) => {
   }
   // strongSwan updown / OpenVPN client-connect and client-disconnect: { user, ip, up }.
   if (req.method === 'POST' && req.url === '/bind') {
-    let b = {}; try { b = JSON.parse(text); } catch { /* bad input */ }
+    let b = {}; try { b = JSON.parse(text) || {}; } catch { /* bad input */ }
     const ip = String(b.ip || '').replace(/\/\d+$/, '');
     if (!TUN_RE.test(ip) || ip.startsWith('10.66.') || ip.startsWith('10.70.')) { res.writeHead(400); return res.end(); }
     const user = String(b.user || '');
