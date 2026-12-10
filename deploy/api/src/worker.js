@@ -17,6 +17,7 @@ import { createControl, parseBody, CORS } from '../../../control/core.js';
 import ads from '../../../control/ads.json' with { type: 'json' };
 import bundledNodes from '../nodes.json' with { type: 'json' };
 import { postgresAdapter, PG_TYPES } from './pg.js';
+import { agentRelay } from './relay.js';
 
 const json = (code, body) => new Response(code === 204 ? null : JSON.stringify(body), {
   status: code, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS },
@@ -31,37 +32,7 @@ export function openPostgres(env) {
   return { db: postgresAdapter(sql, env.DB_SCHEMA || 'veil_vpn'), close: () => sql.end({ timeout: 5 }) };
 }
 
-// Optional: the agent on a node that the caller's network cannot reach directly (agent port 9101
-// is opened to Cloudflare's ranges only, so a laptop verifying from home is filtered out).
-//
-//   POST /agent/<node id>/<path>                       authenticated by PUBLIC_AGENT
-//   POST /agent/<node id>/<path>?public=<PUBLIC_AGENT>  the node's own agent secret never leaves
-//
-// The body is forwarded unchanged, and whatever the agent answers is returned unchanged.
-const AGENT_HOPS = 3;
-async function agentProxy(request, env, url) {
-  // "/agent/<id>/peers" and "/agent/<id>?public=…" both arrive here; a trailing slash is not a segment.
-  const [, , nodeId, ...rest] = url.pathname.split('/').filter((s, i) => i < 3 || s !== '');
-  const nodes = env.NODES ? JSON.parse(env.NODES) : bundledNodes;
-  const node = nodes.find((n) => n.id === nodeId);
-  if (!node?.agentUrl) return json(404, { error: 'unknown_server' });
-  const secret = env.AGENT_SECRET || url.searchParams.get('public');
-  if (!secret) return json(401, { error: 'unauthorized' });
-  // agentUrl is the node's own "https://host:9101". When it was produced by a control that already
-  // routes through a relay, it names this Worker instead, so the agent path is the root.
-  const configured = new URL(node.agentUrl);
-  const basePath = configured.pathname.includes('/agent/') ? '' : configured.pathname.replace(/\/$/, '');
-  const target = new URL(rest.join('/'), `${configured.origin}${basePath}/`);
-  target.search = configured.search;
-  const res = await fetch(target, {
-    method: request.method,
-    headers: { authorization: `Bearer ${secret}`, 'content-type': request.headers.get('content-type') || 'application/json' },
-    body: request.method === 'GET' ? undefined : await request.text(),
-  });
-  return new Response(await res.text(), { status: res.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
-}
-
-
+// VLESS_IDS: nodes.json is public, so it leaves out each node's VLESS user id,
 // which is a node secret. The ids come from the VLESS_IDS secret, {"<node id>": "<uuid>", ...}. A node without an
 // id there offers no VLESS (clients fall back to its HTTPS proxy).
 export function withVlessIds(nodes, idsJson) {
@@ -89,19 +60,13 @@ export function makeWorker(openDb = openPostgres, { fetchFn = fetch } = {}) {
   return {
     async fetch(request, env, ctx) {
       if (request.method === 'OPTIONS') return json(204);
-      let relay = null;
-      if (new URL(request.url).pathname.startsWith('/agent/')) {
-        const url = new URL(request.url);
-        // The token is PUBLIC_AGENT, or the agent secret when that is unset. Accept it from the
-        // query, or from the node-url query the caller spliced in (the control drops our search).
-        const given = url.searchParams.get('public') || env.PUBLIC_AGENT;
-        const allowed = env.NODE_ENV !== 'production' ? true : !!given && (given === env.PUBLIC_AGENT || given === env.AGENT_SECRET);
-        if (!allowed) return json(403, { error: 'agent_public_off' });
-        try { return await agentProxy(request, env, url); } catch (e) { return json(502, { error: 'agent_unreachable', detail: e.message }); }
+      const url = new URL(request.url);
+      if (url.pathname.startsWith('/agent/')) {
+        try { return await agentRelay(request, env, url, env.NODES ? JSON.parse(env.NODES) : bundledNodes); }
+        catch (e) { console.error(e.message); return json(502, { error: 'agent_unreachable' }); }
       }
       let c;
       try { c = get(env); } catch (e) { console.error(e.message); return json(503, { error: 'not_configured' }); }
-      const url = new URL(request.url);
       const req = {
         method: request.method, path: url.pathname, query: url.searchParams,
         header: (k) => request.headers.get(k) ?? undefined,
