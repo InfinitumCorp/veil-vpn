@@ -33,6 +33,7 @@ const TOKEN_SECRET = env('TOKEN_SECRET', '');
 const AGENT_SECRET = env('AGENT_SECRET', '');
 const CAPACITY = Number(env('CAPACITY', 2000));            // concurrent tunnels at 100% load
 const PER_TOKEN = Number(env('MAX_CONNS_PER_TOKEN', 256));
+const IDLE_MS = Number(env('TUNNEL_IDLE_MS', 300_000));     // a tunnel with no traffic this long is closed
 const ALLOW_PRIVATE = env('ALLOW_PRIVATE', '') === '1';   // tests only
 const WG_IFACE = env('WG_IFACE', 'wg0');
 const AWG_IFACE = env('AWG_IFACE', 'awg0');   // AmneziaWG: peers in 10.70.0.0/16
@@ -280,7 +281,8 @@ const onConnect = async (req, client, head) => {
     if (head?.length) up.write(head);
     up.pipe(client); client.pipe(up);
     track(token, client);
-    up.setTimeout(300_000, () => up.destroy());
+    // Both ends: destroying only the far one would leave the browser's side open, and counted, for ever.
+    up.setTimeout(IDLE_MS, () => { up.destroy(); client.destroy(); });
     up.on('error', () => client.destroy());
     client.on('close', () => up.destroy());
     return;
@@ -295,7 +297,7 @@ const onConnect = async (req, client, head) => {
     upstream.pipe(client); client.pipe(upstream);
   });
   track(token, client);
-  upstream.setTimeout(300_000, () => upstream.destroy());
+  upstream.setTimeout(IDLE_MS, () => { upstream.destroy(); client.destroy(); });
   upstream.on('error', () => client.destroy());
   client.on('close', () => upstream.destroy());
 };
@@ -331,7 +333,7 @@ const onRequest = async (req, res) => {
     });
   } catch { return bad(); }
   track(token, res);
-  up.setTimeout(300_000, () => up.destroy());
+  up.setTimeout(IDLE_MS, () => up.destroy(new Error('idle')));
   up.on('error', bad);
   res.once('close', () => up.destroy());
   req.pipe(up);

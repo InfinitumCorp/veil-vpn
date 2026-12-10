@@ -2,6 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import net from 'node:net';
 import dgram from 'node:dgram';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,7 +14,7 @@ const SECRET = 'test-token-secret-0123456789abcdef';
 const AGENT = 'test-agent-secret-0123456789abcdef';
 Object.assign(process.env, {
   TOKEN_SECRET: SECRET, AGENT_SECRET: AGENT, NODE_ID: 'agent-test', PROXY_PORT: '19600', AGENT_PORT: '19601', HOOK_PORT: '19602',
-  WG_DRY_RUN: '1', ALLOW_PRIVATE: '1', MAX_CONNS_PER_TOKEN: '3', PEER_GRACE_MS: '1000', PEERS_FILE: path.join(dir, 'peers.json'),
+  WG_DRY_RUN: '1', ALLOW_PRIVATE: '1', MAX_CONNS_PER_TOKEN: '3', PEER_GRACE_MS: '1000', TUNNEL_IDLE_MS: '300', PEERS_FILE: path.join(dir, 'peers.json'),
 });
 
 let servers, target, node;
@@ -113,4 +114,20 @@ test('blocklist: punycode and underscore names load; addresses do not', async ()
   assert.deepEqual([...set].sort(), ['ads.xn--p1ai', 'tracking_pixel.example.com', 'xn--e1afmkfd.xn--p1ai']);
   assert.ok(isBlocked(set, 'cdn.ads.xn--p1ai'));
   rmSync(path.dirname(file), { recursive: true, force: true });
+});
+
+test('a tunnel closed for being idle closes the client side too', { timeout: 5000 }, async () => {
+  const held = [];
+  const silent = net.createServer((c) => { held.push(c); c.on('error', () => {}); });
+  await new Promise((r) => silent.listen(0, '127.0.0.1', r));
+  const dest = `127.0.0.1:${silent.address().port}`;
+  const client = net.connect(19600, '127.0.0.1', () => client.write(`CONNECT ${dest} HTTP/1.1\r\nHost: ${dest}\r\nProxy-Authorization: ${auth()}\r\n\r\n`));
+  client.on('error', () => {});
+  await new Promise((r) => client.once('data', r));
+  assert.equal((await health()).tunnels, 1);
+  await new Promise((r) => client.once('close', r));
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal((await health()).tunnels, 0);
+  for (const c of held) c.destroy();
+  silent.close();
 });
