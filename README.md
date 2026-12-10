@@ -386,7 +386,12 @@ data in the shared Supabase project "Infinitum Corp" (schema `veil_vpn`, migrati
 - **Vars:** `NODES` is the server list (same JSON as `control/nodes.json`), empty until a VPN server exists.
   `CID_ISSUER` (default `https://id.cumuluscloud.app`) and `CID_REQUIRED` (default `0`: no sign-in needed): see
   *Sign in with Cumulus ID*. Apply `supabase/migrations/20261111_veil_cid_account.sql` before deploying.
-- **Cron:** hourly purge of network tags older than 3 days.
+- **Cron:** hourly purge of network tags older than 3 days, and of VPN leases that ended over a day ago.
+- **VPN keys:** one session holds at most `MAX_PEERS_PER_SESSION` (10) WireGuard keys; a new one replaces the
+  one whose lease ends soonest. Disconnecting removes this device's key, not the 7-day set-ups made for others.
+- **Before deploying:** apply every file in `supabase/migrations/` that the database does not have yet. The API
+  needs `20261210_veil_peer_leases.sql` (new `wg_peers` columns), and without `20261210_veil_conn_modes.sql`
+  Postgres refuses every connection that is not `proxy` or `wireguard`.
 - **Memory-only state** (node health, rate limits, ad-event dedupe) is per Worker isolate. The fraud caps that
   pay out money are enforced in the database, so this only loosens the short dedupe window.
 - **Tests:** `cd deploy/api && npm install && npm test` runs the Worker against real Postgres (PGlite) with the

@@ -45,6 +45,9 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
   const CPC_USD = Number(env('CPC_USD', 0.10));  // estimated revenue per click
   const TOKEN_TTL = Number(env('TOKEN_TTL_MS', 15 * 60_000));
   const MANUAL_TTL = Number(env('MANUAL_TTL_MS', 7 * 86_400_000));
+  // WireGuard keys one session may hold at once (this device plus set-ups for others). Without a
+  // limit, one session can register new keys until a server runs out of tunnel addresses.
+  const MAX_PEERS = Math.max(1, Number(env('MAX_PEERS_PER_SESSION', 10)));
   // Countries whose networks block plain WireGuard; apps there start on AmneziaWG.
   const OBFUSCATE = new Set(String(env('OBFUSCATE_COUNTRIES', 'RU,BY,IR,CN,TM')).split(',').map((x) => x.trim().toUpperCase()).filter(Boolean));
   const MODES = ['proxy', 'wireguard', 'amneziawg', 'ikev2', 'openvpn', ...PROXY_MODES];
@@ -185,14 +188,36 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     for (let i = 2; i < 65_000; i++) { const ip = `${net}.${i >> 8}.${i & 255}`; if (!used.has(ip) && skip-- <= 0) return ip; }
     fail(503, 'server_full');
   }
-  const savePeer = (db, pub, sid, node, ip) => db.run(`INSERT INTO wg_peers (pubkey, sid, node, ip) VALUES (?, ?, ?, ?)
-    ON CONFLICT (pubkey) DO UPDATE SET node = excluded.node, ip = excluded.ip, sid = excluded.sid`, pub, sid, node, ip);
+  // `peer` is { pubkey, sid, node, ip, exp, manual }; manual: a 7-day set-up for another device.
+  const savePeer = (db, p) => db.run(`INSERT INTO wg_peers (pubkey, sid, node, ip, exp, manual) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT (pubkey) DO UPDATE SET node = excluded.node, ip = excluded.ip, sid = excluded.sid, exp = excluded.exp, manual = excluded.manual`,
+    p.pubkey, p.sid, p.node, p.ip, p.exp, p.manual);
+  // Tells the node to forget a key, then forgets it here. A node that cannot be reached drops
+  // the key by itself when its lease runs out.
+  async function dropPeer(db, p) {
+    const n = NODES.find((x) => x.id === p.node);
+    if (n) await agent(n, 'POST', '/peers/remove', { publicKey: p.pubkey, ip: String(p.ip) }).catch(() => {});
+    await db.run('DELETE FROM wg_peers WHERE pubkey = ?', p.pubkey);
+  }
+  // Makes room for `pubkey` when the session is at its limit: the leases ending soonest go first.
+  async function trimPeers(db, sid, pubkey) {
+    const others = await db.all('SELECT pubkey, node, ip FROM wg_peers WHERE sid = ? AND pubkey != ? ORDER BY exp', sid, pubkey);
+    for (const p of others.slice(0, Math.max(0, others.length - MAX_PEERS + 1))) await dropPeer(db, p);
+  }
+  // Housekeeping: rows whose lease ended over a day ago (the node removed the key long before).
+  // exp 0 means the row predates leases and its end is unknown.
+  async function purgeLeases(db, now = Date.now()) {
+    const before = now - 86_400_000;
+    const peers = (await db.run('DELETE FROM wg_peers WHERE exp > 0 AND exp < ?', before)).changes;
+    const conns = (await db.run('DELETE FROM conns WHERE exp < ?', before)).changes;
+    return { peers, conns };
+  }
   // Takes an address for this key before the node hears about it. UNIQUE (node, ip) settles a tie
   // between devices connecting at once; the loser picks again, spread out so they stop colliding.
-  async function reserveWgIp(db, pub, sid, nodeId, net, keep) {
+  async function reserveWgIp(db, peer, net, keep) {
     for (let attempt = 0; ; attempt++) {
-      const ip = (attempt === 0 && keep) || await nextWgIp(db, nodeId, net, attempt && randomInt(8 * attempt));
-      try { await savePeer(db, pub, sid, nodeId, ip); return ip; }
+      const ip = (attempt === 0 && keep) || await nextWgIp(db, peer.node, net, attempt && randomInt(8 * attempt));
+      try { await savePeer(db, { ...peer, ip }); return ip; }
       catch (e) { if (attempt >= 8 || !/unique|duplicate key/i.test(e.message)) throw e; }
     }
   }
@@ -402,15 +427,22 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       if (mode !== 'proxy' && !modesOf(n).includes(mode)) fail(400, `${mode}_unavailable`);
       if (serviceBlocks(health.get(n.id).services, mode)) fail(503, 'server_offline');
       if (manual && mode === 'proxy') fail(400, 'manual_needs_vpn_protocol');
-      if (!manual) await db.run(`INSERT INTO conns (sid, node, mode, exp) VALUES (?, ?, ?, ?)
-        ON CONFLICT (sid) DO UPDATE SET node = excluded.node, mode = excluded.mode, exp = excluded.exp`, s.id, n.id, mode, exp);
+      // Recorded only once the server has accepted the device: a failed connect must not
+      // leave a "live" connection behind that heartbeats could earn on.
+      const live = async () => {
+        if (!manual) await db.run(`INSERT INTO conns (sid, node, mode, exp) VALUES (?, ?, ?, ?)
+          ON CONFLICT (sid) DO UPDATE SET node = excluded.node, mode = excluded.mode, exp = excluded.exp`, s.id, n.id, mode, exp);
+      };
 
       if (PROXY_MODES.includes(mode)) {
-        return { mode, server: publicNode(n), exp, tor: false, block: true, manual, [responseKey(mode)]: clientBundle(n, mode) };
+        const bundle = clientBundle(n, mode);
+        await live();
+        return { mode, server: publicNode(n), exp, tor: false, block: true, manual, [responseKey(mode)]: bundle };
       }
       if (mode === 'ikev2' || mode === 'openvpn') {
         const acct = account(s, n);
         await agent(n, 'POST', '/accounts', { ...acct, exp, tor, block, manual, protocol: mode, ...(geo && { geo: true }) });
+        await live();
         const common = { mode, server: publicNode(n), exp, tor, block, manual, ...(geo && { geo: true }) };
         if (mode === 'ikev2') return { ...common, ikev2: { server: n.ikev2.host, remoteId: n.ikev2.remoteId || n.ikev2.host, username: acct.user, password: acct.pass, auth: 'eap-mschapv2', dns: n.ikev2.dns || '10.66.0.1' } };
         return { ...common, openvpn: { username: acct.user, password: acct.pass, profile: ovpnProfile(n) } };
@@ -421,19 +453,21 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
         const pub = String(body.publicKey || '');
         if (!/^[A-Za-z0-9+/]{43}=$/.test(pub)) fail(400, 'bad_public_key');
         const net = WG_NET[mode];
-        const old = await db.get('SELECT sid, node, ip FROM wg_peers WHERE pubkey = ?', pub);
+        const old = await db.get('SELECT pubkey, sid, node, ip, exp, manual FROM wg_peers WHERE pubkey = ?', pub);
         const keep = old && old.node === n.id && String(old.ip).startsWith(`${net}.`) ? String(old.ip) : null;
-        const ip = await reserveWgIp(db, pub, s.id, n.id, net, keep);
+        if (!old || old.sid !== s.id) await trimPeers(db, s.id, pub);
+        const ip = await reserveWgIp(db, { pubkey: pub, sid: s.id, node: n.id, exp, manual: manual ? 1 : 0 }, net, keep);
         // The same key moving between wg0 and awg0 on one node: drop it from the other interface first.
         if (old && old.node === n.id && String(old.ip) !== ip) await agent(n, 'POST', '/peers/remove', { publicKey: pub, ip: String(old.ip) }).catch(() => {});
         try {
           await agent(n, 'POST', '/peers', { publicKey: pub, ip, tor, block, exp, ...(geo && { geo: true }) });
         } catch (e) {
           // The node never got it: put the table back as it was.
-          if (old) await savePeer(db, pub, old.sid, old.node, String(old.ip)).catch(() => {});
+          if (old) await savePeer(db, { ...old, ip: String(old.ip) }).catch(() => {});
           else await db.run('DELETE FROM wg_peers WHERE pubkey = ?', pub);
           throw e;
         }
+        await live();
         const cfg = mode === 'amneziawg' ? n.awg : n.wg;
         const base = { address: `${ip}/32`, dns: cfg.dns || n.wg?.dns || '10.66.0.1', peerPublicKey: cfg.publicKey, endpoint: cfg.endpoint, allowedIps: '0.0.0.0/0, ::/0', keepalive: 25 };
         if (mode === 'wireguard') return { mode, server: publicNode(n), exp, tor, block, ...(geo && { geo: true }), wireguard: base };
@@ -441,6 +475,7 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
         return { mode, server: publicNode(n), exp, tor, block, ...(geo && { geo: true }), amneziawg: { ...base, jc, jmin, jmax, s1, s2, h1, h2, h3, h4 } };
       }
       const token = sign({ sid: hash(s.id).slice(0, 16), node: n.id, exp, ...(tor && { tor: true }), ...(!block && { block: false }), ...(geo && { geo: true }) }, TOKEN_SECRET);
+      await live();
       return { mode: 'proxy', server: publicNode(n), exp, tor, block, ...(geo && { geo: true }), proxy: { scheme: n.proxy.scheme, host: n.proxy.host, port: n.proxy.port, username: 'veil', password: token } };
     },
 
@@ -451,11 +486,8 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       // IKEv2 / OpenVPN: this device's login lease ends on that node (set-ups for other devices keep their 7 days).
       const cn = c && (c.mode === 'ikev2' || c.mode === 'openvpn') && NODES.find((x) => x.id === c.node);
       if (cn) await agent(cn, 'POST', '/accounts/remove', { user: account(s, cn).user }).catch(() => {});
-      for (const p of await db.all('SELECT pubkey, node, ip FROM wg_peers WHERE sid = ?', s.id)) {
-        const n = NODES.find((x) => x.id === p.node);
-        if (n) await agent(n, 'POST', '/peers/remove', { publicKey: p.pubkey, ip: String(p.ip) }).catch(() => {});
-        await db.run('DELETE FROM wg_peers WHERE pubkey = ?', p.pubkey);
-      }
+      // The same goes for WireGuard: only this device's own keys, not the set-up files made for others.
+      for (const p of await db.all('SELECT pubkey, node, ip FROM wg_peers WHERE sid = ? AND manual = 0', s.id)) await dropPeer(db, p);
       return { ok: true };
     },
 
@@ -492,7 +524,7 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       const n = NODES.find((x) => x.id === c.node);
       if (!n) return { blocked: 0, connected: false };
       const p = new URLSearchParams({ sid: hash(s.id).slice(0, 16) });
-      const wg = await db.get('SELECT ip FROM wg_peers WHERE sid = ? AND node = ?', s.id, n.id);
+      const wg = await db.get('SELECT ip FROM wg_peers WHERE sid = ? AND node = ? ORDER BY manual, exp DESC LIMIT 1', s.id, n.id);
       if (wg) p.set('ip', String(wg.ip));
       if (c.mode === 'ikev2' || c.mode === 'openvpn') p.set('acct', account(s, n).user);
       try { const r = await agent(n, 'GET', `/blocked?${p}`); return { blocked: Number(r.blocked) || 0, connected: true }; }
@@ -635,7 +667,7 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     }
   }
 
-  return { handle, closeEpoch, pollHealth, sweep, fraud, health, atrest };
+  return { handle, closeEpoch, pollHealth, sweep, purgeLeases, fraud, health, atrest };
 }
 
 // Parses a JSON body of at most 16 KB.

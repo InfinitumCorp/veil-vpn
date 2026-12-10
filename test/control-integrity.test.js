@@ -114,6 +114,43 @@ test('a node that refuses the peer does not leave its address reserved', async (
   refuse = false;
   assert.equal(r.status, 502);
   assert.equal(db.prepare('SELECT COUNT(*) AS c FROM wg_peers WHERE pubkey = ?').get(key).c, 0);
+  // Nor a "live" connection that heartbeats could earn on.
+  assert.equal(db.prepare('SELECT COUNT(*) AS c FROM conns WHERE sid = ?').get(sid(t)).c, 0);
+});
+
+const wgKey = (tag) => `${tag.padEnd(43, 'q')}=`;
+const wgConnect = (token, publicKey, extra = {}) => call('/v1/connect', { method: 'POST', token, body: { server: 'w', mode: 'wireguard', publicKey, ...extra } });
+const keysOf = (token) => db.prepare('SELECT pubkey FROM wg_peers WHERE sid = ?').all(sid(token)).map((r) => r.pubkey).sort();
+
+test('disconnecting removes this device\'s key and keeps set-ups made for other devices', async () => {
+  const t = await session();
+  assert.equal((await wgConnect(t, wgKey('own'))).status, 200);
+  assert.equal((await wgConnect(t, wgKey('router'), { manual: true })).status, 200);
+  assert.equal((await call('/v1/disconnect', { method: 'POST', token: t })).status, 200);
+  assert.deepEqual(keysOf(t), [wgKey('router')]);
+});
+
+test('one session cannot hold more than ten WireGuard keys; the one ending soonest makes room', async () => {
+  const t = await session();
+  assert.equal((await wgConnect(t, wgKey('app'))).status, 200);                      // 15 minutes
+  for (let i = 0; i < 12; i++) assert.equal((await wgConnect(t, wgKey(`file${i}x`), { manual: true })).status, 200); // 7 days
+  const keys = keysOf(t);
+  assert.equal(keys.length, 10);
+  assert.ok(!keys.includes(wgKey('app')) && keys.includes(wgKey('file11x')));
+  // Renewing a key it already holds evicts nothing.
+  assert.equal((await wgConnect(t, wgKey('file11x'), { manual: true })).status, 200);
+  assert.deepEqual(keysOf(t), keys);
+});
+
+test('housekeeping deletes leases that ended over a day ago and nothing else', async () => {
+  const t = await session();
+  for (const k of ['old', 'recent', 'unknown']) assert.equal((await wgConnect(t, wgKey(k), { manual: true })).status, 200);
+  const set = db.prepare('UPDATE wg_peers SET exp = ? WHERE pubkey = ?');
+  set.run(Date.now() - 2 * 86_400_000, wgKey('old'));
+  set.run(Date.now() - 3_600_000, wgKey('recent'));
+  set.run(0, wgKey('unknown'));
+  await control.purgeLeases(slowDb);
+  assert.deepEqual(keysOf(t), [wgKey('recent'), wgKey('unknown')].sort());
 });
 
 test('a request path that is not a valid URL gets an answer instead of stopping the server', async () => {

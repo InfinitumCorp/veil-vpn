@@ -94,10 +94,10 @@ export function makeWorker(openDb = openPostgres, { fetchFn = fetch } = {}) {
       }
     },
 
-    // Hourly: delete network tags older than 3 days (fraud.js privacy rule).
+    // Hourly: delete network tags older than 3 days (fraud.js privacy rule) and finished VPN leases.
     async scheduled(event, env, ctx) {
       const c = get(env); const { db, close } = openDb(env);
-      try { await c.fraud.purge(db); } finally { ctx.waitUntil(close()); }
+      try { await c.fraud.purge(db); await c.purgeLeases(db); } finally { ctx.waitUntil(close()); }
     },
   };
 }
