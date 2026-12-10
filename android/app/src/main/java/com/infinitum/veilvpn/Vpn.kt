@@ -132,6 +132,7 @@ object Vpn {
     /** Switches this connection from WireGuard to Xray, and remembers the choice for a day once it connects. */
     @Synchronized
     fun fallBack(ctx: Context) {
+        if (state == "off") throw ApiError("not_connected")
         val serverId = server ?: throw ApiError("no_server")
         val prefs = ctx.getSharedPreferences("veil", Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
@@ -199,6 +200,9 @@ object Vpn {
 
     @Synchronized
     fun connect(ctx: Context, serverId: String, reconnect: Boolean = false) {
+        // The user may have disconnected while the caller was waiting on the network (a heartbeat answered
+        // not_connected, say). A renewal must never bring the tunnel back.
+        if (reconnect && state == "off") throw ApiError("not_connected")
         if (!reconnect) { state = "connecting"; since = 0L }
         server = serverId
         lastError = null
@@ -210,7 +214,7 @@ object Vpn {
             val wantGeo = prefs.getBoolean("geo", false)      // geo routing: off unless the user opts in
             if (chosenProtocol(ctx) == "ikev2") return connectIkev2(ctx, serverId, reconnect, wantTor, wantBlock, wantGeo)
             if (protocol == "ikev2") { Ikev2.stop(ctx); protocol = "wireguard" }
-            if (protocol in XRAY_MODES || stealthPreferred(ctx)) return connectXray(ctx, serverId, reconnect, wantTor, wantBlock)
+            if (protocol in XRAY_MODES || stealthPreferred(ctx)) return connectXray(ctx, serverId, reconnect, wantTor, wantBlock, wantGeo)
             val kp = keyPair(ctx)
             val connectBody = JSONObject()
                 .put("server", serverId).put("mode", "wireguard").put("publicKey", kp.publicKey.toBase64()).put("tor", wantTor).put("block", wantBlock)
@@ -284,10 +288,13 @@ object Vpn {
      * The Xray tunnels: VLESS Reality when the node has it, else the node's HTTPS proxy. On a lease renewal the
      * running tunnel keeps its connections; only the proxy's token is swapped in.
      */
-    private fun connectXray(ctx: Context, serverId: String, reconnect: Boolean, wantTor: Boolean, wantBlock: Boolean) {
+    private fun connectXray(ctx: Context, serverId: String, reconnect: Boolean, wantTor: Boolean, wantBlock: Boolean, wantGeo: Boolean) {
         val api = ControlApi(ctx)
-        fun call(mode: String) = api.call("POST", "/v1/connect", JSONObject()
-            .put("server", serverId).put("mode", mode).put("tor", wantTor).put("block", wantBlock))
+        fun call(mode: String): JSONObject {
+            val body = JSONObject().put("server", serverId).put("mode", mode).put("tor", wantTor).put("block", wantBlock)
+            if (wantGeo) body.put("geo", true)   // the server applies it to the HTTPS proxy; VLESS ignores it
+            return api.call("POST", "/v1/connect", body)
+        }
         var mode = if (reconnect && protocol == "proxy" && XrayVpnService.isUp()) "proxy" else "vless"
         val r = try { call(mode) } catch (e: ApiError) {
             // Nodes without VLESS (or with Xray down) say so; their HTTPS proxy is always there.

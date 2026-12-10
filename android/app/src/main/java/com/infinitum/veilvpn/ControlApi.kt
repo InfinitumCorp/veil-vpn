@@ -80,6 +80,8 @@ class ControlApi(context: Context) {
             if (!retried) return call(method, path, body, true)
             throw ApiError("sign_in_required")
         }
+        // The server refuses the stored pass: forget it, so the app offers the ad again.
+        if (j.optString("error") == "pass_required") prefs.edit().remove("pass").remove("pass_exp").apply()
         if (code !in 200..299) throw ApiError(j.optString("error", "http_$code"))
         return j
     }

@@ -8,12 +8,15 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 
 const RELAY = process.env.AGENT_RELAY || 'https://api.infinitumveilvpn.app';
+// The relay only answers to someone who holds the agent secret (deploy/api/src/relay.js).
+const TOKEN = process.env.RELAY_TOKEN || process.env.AGENT_SECRET;
+if (!TOKEN) { console.error('Set RELAY_TOKEN (or AGENT_SECRET) to use the agent relay.'); process.exit(1); }
 const base = JSON.parse(readFileSync('deploy/api/nodes.json', 'utf8'));
 // The control calls `${agentUrl}/peers`, and agentUrl's own query is lost, so the public token has
 // to travel inside the path segment the relay forwards to the node.
 writeFileSync('.verify-nodes.json', JSON.stringify(base.map((n) => ({
   ...n,
-  agentUrl: `${RELAY}/agent/${n.id}/?public=local`,
+  agentUrl: `${RELAY}/agent/${n.id}/?public=${encodeURIComponent(TOKEN)}`,
 }))));
 
 process.env.NODE_ENV = 'development';

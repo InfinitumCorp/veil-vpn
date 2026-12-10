@@ -15,7 +15,6 @@ export default defineConfig({
     env: {
       NODE_ENV: bindings.text("production"),
       CID_REQUIRED: bindings.text("0"),
-      PUBLIC_AGENT: bindings.text("local"),
       TOKEN_SECRET: bindings.secret(),
       AGENT_SECRET: bindings.secret(),
       ADMIN_KEY: bindings.secret(),

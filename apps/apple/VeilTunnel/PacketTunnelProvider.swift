@@ -56,6 +56,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         adapter.stop { _ in completionHandler() }
     }
 
+    /// The node drops a peer whose lease ran out, which can happen while the device
+    /// sleeps. Renew at once instead of waiting for the next timer.
+    override func wake() {
+        queue.async { [weak self] in
+            guard self?.renewTimer != nil else { return }
+            self?.renewLease()
+        }
+    }
+
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
         let text = String(data: messageData, encoding: .utf8) ?? ""
         if text == TunnelMessage.setEarn {

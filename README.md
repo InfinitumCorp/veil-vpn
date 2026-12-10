@@ -70,6 +70,13 @@ or a LAN address. The local node blocks private addresses unless `ALLOW_PRIVATE=
   pair is made on the device with WebCrypto X25519; only the public key is sent), an OpenVPN
   `.ovpn` with a login, or IKEv2 details. Set-ups last 7 days and earn nothing. Disconnecting in
   the app also removes WireGuard set-ups made from the same session.
+- **WireGuard / AmneziaWG leases:** the node removes a peer 30 minutes (`PEER_GRACE_MS`) after its
+  lease ends: 15 minutes for the app, 7 days for a set-up file. `PEERS_FILE` (set by `provision.sh`)
+  keeps the leases across an agent restart. Existing servers need the new node code, and that
+  variable in `/etc/veil-node.env`.
+- **Agent relay** (`/agent/<node id>/<path>` on the Worker): for an operator who cannot reach a
+  node's agent port. Send `AGENT_SECRET`, or a `PUBLIC_AGENT` secret of 24+ characters, as
+  `Authorization: Bearer …` or `?public=…`.
 - **No logs:** OpenVPN runs with `verb 0` and without its status file; charon logs errors only, to
   the in-memory journal.
 
@@ -379,7 +386,12 @@ data in the shared Supabase project "Infinitum Corp" (schema `veil_vpn`, migrati
 - **Vars:** `NODES` is the server list (same JSON as `control/nodes.json`), empty until a VPN server exists.
   `CID_ISSUER` (default `https://id.cumuluscloud.app`) and `CID_REQUIRED` (default `0`: no sign-in needed): see
   *Sign in with Cumulus ID*. Apply `supabase/migrations/20261111_veil_cid_account.sql` before deploying.
-- **Cron:** hourly purge of network tags older than 3 days.
+- **Cron:** hourly purge of network tags older than 3 days, and of VPN leases that ended over a day ago.
+- **VPN keys:** one session holds at most `MAX_PEERS_PER_SESSION` (10) WireGuard keys; a new one replaces the
+  one whose lease ends soonest. Disconnecting removes this device's key, not the 7-day set-ups made for others.
+- **Migrations:** apply every file in `supabase/migrations/` that the database does not have yet (deploying
+  does not). Without `20261210_veil_conn_modes.sql` Postgres refuses every connection that is not `proxy` or
+  `wireguard`; without `20261211_veil_peer_leases.sql` the key limit and lease clean-up are off.
 - **Memory-only state** (node health, rate limits, ad-event dedupe) is per Worker isolate. The fraud caps that
   pay out money are enforced in the database, so this only loosens the short dedupe window.
 - **Tests:** `cd deploy/api && npm install && npm test` runs the Worker against real Postgres (PGlite) with the

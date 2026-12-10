@@ -161,6 +161,8 @@ class Bridge(
                 val consent = Ikev2.provision(ctx, r.getJSONObject("ikev2"))
                 if (consent != null && !askVpnPermission(consent)) throw ApiError("vpn_permission_denied")
             } else if (!askVpnPermission(null)) throw ApiError("vpn_permission_denied")
+            // Cancel was tapped while we were waiting for the server or for permission.
+            if (Vpn.state == "off") return Vpn.snapshot().toString()
             prefs.edit().putString("last_server", server).apply()
             VeilService.connect(ctx, server)
         } catch (e: Exception) {

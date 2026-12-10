@@ -18,8 +18,9 @@
 //
 // Request `req`: { method, path, query: URLSearchParams, header(name), ip }. `ip` is used only as an
 // in-memory rate-limit key and for the daily-keyed network hash in fraud.js; it is never stored.
-import { randomBytes, createHash, createHmac } from 'node:crypto';
+import { randomBytes, randomInt, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { sign, verify } from '../shared/token.js';
+import { networkOf } from '../shared/ip.js';
 import { modesOf, clientBundle, serviceBlocks, PROXY_MODES, responseKey, issues } from '../shared/proxyproto.js';
 import { createFraud } from './fraud.js';
 import { createAtRest } from './atrest.js';
@@ -30,6 +31,8 @@ const fail = (code, msg) => { throw new HttpError(code, msg); };
 export const day = (t = Date.now()) => new Date(t).toISOString().slice(0, 10);
 const hash = (s) => createHash('sha256').update(s).digest('hex');
 const num = (v) => Number(v ?? 0);
+// Compares secrets in constant time, so response timing says nothing about how much matched.
+const sameSecret = (a, b) => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
 
 export const CORS = {
   'access-control-allow-origin': '*',
@@ -45,6 +48,9 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
   const CPC_USD = Number(env('CPC_USD', 0.10));  // estimated revenue per click
   const TOKEN_TTL = Number(env('TOKEN_TTL_MS', 15 * 60_000));
   const MANUAL_TTL = Number(env('MANUAL_TTL_MS', 7 * 86_400_000));
+  // WireGuard keys one session may hold at once (this device plus set-ups for others). Without a
+  // limit, one session can register new keys until a server runs out of tunnel addresses.
+  const MAX_PEERS = Math.max(1, Number(env('MAX_PEERS_PER_SESSION', 10)));
   // Countries whose networks block plain WireGuard; apps there start on AmneziaWG.
   const OBFUSCATE = new Set(String(env('OBFUSCATE_COUNTRIES', 'RU,BY,IR,CN,TM')).split(',').map((x) => x.trim().toUpperCase()).filter(Boolean));
   const MODES = ['proxy', 'wireguard', 'amneziawg', 'ikev2', 'openvpn', ...PROXY_MODES];
@@ -83,11 +89,13 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
   const buckets = new Map();  // rate limits; client IPs are only transient keys
   const hold = new Map();     // sid -> reason the last minute was not credited
   const adSeen = new Map();   // `${sid}:${ad}:${kind}` -> ms, dedupes repeated events
+  const usedTickets = new Map(); // ad ticket -> when it expires; each pays for one view
   let swept = Date.now();
   function sweep(now = Date.now()) {
     swept = now;
     for (const [k, b] of buckets) if (now - b.t > 3_600_000) buckets.delete(k);
     for (const [k, t] of adSeen) if (now - t > 120_000) adSeen.delete(k);
+    for (const [k, exp] of usedTickets) if (exp <= now) usedTickets.delete(k);
     if (hold.size > 50_000) hold.clear();
   }
   const limit = (key, max, windowMs) => {
@@ -130,7 +138,7 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     const m = /^Bearer ([A-Za-z0-9_-]{16,64})\.([A-Za-z0-9_-]{32,64})$/.exec(req.header('authorization') || '');
     if (!m) fail(401, 'unauthorized');
     const s = await db.get('SELECT id, key_hash, wallet, wallet_tag, device_hash, account, premium_until FROM sessions WHERE id = ?', m[1]);
-    if (!s || s.key_hash !== hash(m[2])) fail(401, 'unauthorized');
+    if (!s || !sameSecret(s.key_hash, hash(m[2]))) fail(401, 'unauthorized');
     if (CID_REQUIRED && !s.account) fail(401, 'sign_in_required');
     await fraud.observe(db, req, s);
     return s;
@@ -174,15 +182,65 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
   // SQL that selects every session of this person (all their signed-in devices), or just this one.
   const mine = (s) => (s.account ? ['sid IN (SELECT id FROM sessions WHERE account = ?)', s.account] : ['sid = ?', s.id]);
 
-  const admin = (req) => { if ((req.header('authorization') || '') !== `Bearer ${ADMIN_KEY}`) fail(401, 'unauthorized'); };
+  const admin = (req) => { if (!sameSecret(req.header('authorization') || '', `Bearer ${ADMIN_KEY}`)) fail(401, 'unauthorized'); };
 
   // ---------- domain ----------
   // WireGuard peers get 10.66.0.0/16 (wg0); AmneziaWG peers 10.70.0.0/16 (awg0). 10.67-10.69 are IKEv2 / OpenVPN.
   const WG_NET = { wireguard: '10.66', amneziawg: '10.70' };
-  async function nextWgIp(db, nodeId, net = '10.66') {
+  // The `skip`-th free address on the node (0 = the lowest).
+  async function nextWgIp(db, nodeId, net, skip = 0) {
     const used = new Set((await db.all('SELECT ip FROM wg_peers WHERE node = ?', nodeId)).map((r) => String(r.ip)));
-    for (let i = 2; i < 65_000; i++) { const ip = `${net}.${i >> 8}.${i & 255}`; if (!used.has(ip)) return ip; }
+    for (let i = 2; i < 65_000; i++) { const ip = `${net}.${i >> 8}.${i & 255}`; if (!used.has(ip) && skip-- <= 0) return ip; }
     fail(503, 'server_full');
+  }
+  // Whether wg_peers has `exp` and `manual`. The API can be deployed before the database migration
+  // that adds them; until then VPN connections keep working, without the cap and the clean-up.
+  let leaseColumns = false;
+  async function hasLeases(db) {
+    if (leaseColumns) return true;
+    try { await db.get('SELECT exp, manual FROM wg_peers LIMIT 1'); return (leaseColumns = true); }
+    catch (e) {
+      if (!/column/i.test(e.message)) throw e;
+      log.error('wg_peers has no lease columns: apply supabase/migrations/20261211_veil_peer_leases.sql');
+      return false;
+    }
+  }
+  // `peer` is { pubkey, sid, node, ip, exp, manual }; manual: a 7-day set-up for another device.
+  const savePeer = async (db, p) => ((await hasLeases(db))
+    ? db.run(`INSERT INTO wg_peers (pubkey, sid, node, ip, exp, manual) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT (pubkey) DO UPDATE SET node = excluded.node, ip = excluded.ip, sid = excluded.sid, exp = excluded.exp, manual = excluded.manual`,
+      p.pubkey, p.sid, p.node, p.ip, p.exp, p.manual)
+    : db.run(`INSERT INTO wg_peers (pubkey, sid, node, ip) VALUES (?, ?, ?, ?)
+        ON CONFLICT (pubkey) DO UPDATE SET node = excluded.node, ip = excluded.ip, sid = excluded.sid`, p.pubkey, p.sid, p.node, p.ip));
+  // Tells the node to forget a key, then forgets it here. A node that cannot be reached drops
+  // the key by itself when its lease runs out.
+  async function dropPeer(db, p) {
+    const n = NODES.find((x) => x.id === p.node);
+    if (n) await agent(n, 'POST', '/peers/remove', { publicKey: p.pubkey, ip: String(p.ip) }).catch(() => {});
+    await db.run('DELETE FROM wg_peers WHERE pubkey = ?', p.pubkey);
+  }
+  // Makes room for `pubkey` when the session is at its limit: the leases ending soonest go first.
+  async function trimPeers(db, sid, pubkey) {
+    if (!(await hasLeases(db))) return;
+    const others = await db.all('SELECT pubkey, node, ip FROM wg_peers WHERE sid = ? AND pubkey != ? ORDER BY exp', sid, pubkey);
+    for (const p of others.slice(0, Math.max(0, others.length - MAX_PEERS + 1))) await dropPeer(db, p);
+  }
+  // Housekeeping: rows whose lease ended over a day ago (the node removed the key long before).
+  // exp 0 means the row predates leases and its end is unknown.
+  async function purgeLeases(db, now = Date.now()) {
+    const before = now - 86_400_000;
+    const peers = (await hasLeases(db)) ? (await db.run('DELETE FROM wg_peers WHERE exp > 0 AND exp < ?', before)).changes : 0;
+    const conns = (await db.run('DELETE FROM conns WHERE exp < ?', before)).changes;
+    return { peers, conns };
+  }
+  // Takes an address for this key before the node hears about it. UNIQUE (node, ip) settles a tie
+  // between devices connecting at once; the loser picks again, spread out so they stop colliding.
+  async function reserveWgIp(db, peer, net, keep) {
+    for (let attempt = 0; ; attempt++) {
+      const ip = (attempt === 0 && keep) || await nextWgIp(db, peer.node, net, attempt && randomInt(8 * attempt));
+      try { await savePeer(db, { ...peer, ip }); return ip; }
+      catch (e) { if (attempt >= 8 || !/unique|duplicate key/i.test(e.message)) throw e; }
+    }
   }
 
   // IKEv2 (EAP-MSCHAPv2) and OpenVPN logins. Derived from the session, so they stay the same across
@@ -212,7 +270,7 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     const minutes = num((await db.get(`SELECT COALESCE(SUM(minutes), 0) AS m FROM usage WHERE ${scope} AND day = ?`, key, day())).m);
     const t = { minutes: Math.min(minutes, MAX_MIN) };
     const acc = num((await db.get(`SELECT COALESCE(SUM(base_veil + pool_veil), 0) AS v FROM payouts WHERE ${scope} AND status = 'accrued'`, key)).v);
-    const life = num((await db.get(`SELECT COALESCE(SUM(base_veil + pool_veil), 0) AS v FROM payouts WHERE ${scope}`, key)).v);
+    const life = num((await db.get(`SELECT COALESCE(SUM(base_veil + pool_veil), 0) AS v FROM payouts WHERE ${scope} AND status != 'void'`, key)).v);
     const base = t.minutes * RATE_PER_MIN;
     const c = await db.get('SELECT node, mode, exp FROM conns WHERE sid = ?', s.id);
     // The stored wallet is an inf512-v1 envelope when a master key is set; the member sees the address.
@@ -225,6 +283,17 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       signedIn: !!s.account,
       premium: isPremium(s),
     };
+  }
+
+  // The address in a queued payout. /v1/claim binds it to the Cumulus ID account when there is
+  // one, otherwise to the session. A row that cannot be opened must not hide the rest of the queue.
+  function openClaim({ sid, wallet, account }) {
+    for (const scope of [account, sid]) {
+      if (!scope) continue;
+      try { return atrest.openPayout(scope, wallet); } catch { /* bound to the other id */ }
+    }
+    log.error(`payout wallet for session ${sid} could not be decrypted`);
+    return null;
   }
 
   async function poolStats(db, d = day()) {
@@ -265,10 +334,10 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
   async function countAd(db, s, a, kind) {
     const k = `${s.id}:${a.id}:${kind}`;
     if (adSeen.has(k)) return { counted: false };
+    adSeen.set(k, Date.now()); // claimed before the first await, so a parallel copy sees it
     const d = day();
-    const blocked = await fraud.adBlock(db, s, kind, d);
-    if (blocked) return { counted: false, reason: blocked };
-    adSeen.set(k, Date.now());
+    const blocked = await fraud.adBlock(db, s, kind, d).catch((e) => { adSeen.delete(k); throw e; });
+    if (blocked) { adSeen.delete(k); return { counted: false, reason: blocked }; }
     const v = kind === 'view' ? 1 : 0, c = kind === 'click' ? 1 : 0;
     const usd = kind === 'view' ? CPM_USD / 1000 : CPC_USD;
     await db.run(`INSERT INTO ad_stats (day, ad, views, clicks) VALUES (?, ?, ?, ?)
@@ -294,7 +363,8 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     // { cid_token } is an optional Cumulus ID access token. Without one the session is anonymous
     // (refused only when CID_REQUIRED=1).
     'POST /v1/session': async (db, req, body) => {
-      limit(`s:${req.ip}`, 10, 3_600_000);
+      // One IPv6 customer holds a whole /64 of addresses, so that is what gets the limit.
+      limit(`s:${String(req.ip).includes(':') ? networkOf(req.ip, 4) : req.ip}`, 10, 3_600_000);
       const cidToken = body.cid_token ?? null;
       if (cidToken == null && CID_REQUIRED) fail(401, 'sign_in_required');
       const account = cidToken == null ? null : await cidAccount(cidToken);
@@ -346,7 +416,11 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       if (!t || t.typ !== 'adticket' || t.sid !== hash(s.id).slice(0, 16)) fail(400, 'bad_ticket');
       if (now - t.t < PASS_AD_MS - 1000) fail(425, 'ad_not_finished');
       const a = ADS.find((x) => x.id === t.ad);
-      if (a) await countAd(db, s, a, 'view').catch(() => {});
+      // Sending a ticket again (a retry after a lost answer) still gets a pass, but counts no second view.
+      if (a && !usedTickets.has(body.ticket)) {
+        usedTickets.set(body.ticket, t.exp);
+        await countAd(db, s, a, 'view').catch(() => {});
+      }
       const exp = now + PASS_MS;
       return { pass: sign({ typ: 'pass', sid: hash(s.id).slice(0, 16), exp }, TOKEN_SECRET), exp };
     },
@@ -379,15 +453,22 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       if (mode !== 'proxy' && !modesOf(n).includes(mode)) fail(400, `${mode}_unavailable`);
       if (serviceBlocks(health.get(n.id).services, mode)) fail(503, 'server_offline');
       if (manual && mode === 'proxy') fail(400, 'manual_needs_vpn_protocol');
-      if (!manual) await db.run(`INSERT INTO conns (sid, node, mode, exp) VALUES (?, ?, ?, ?)
-        ON CONFLICT (sid) DO UPDATE SET node = excluded.node, mode = excluded.mode, exp = excluded.exp`, s.id, n.id, mode, exp);
+      // Recorded only once the server has accepted the device: a failed connect must not
+      // leave a "live" connection behind that heartbeats could earn on.
+      const live = async () => {
+        if (!manual) await db.run(`INSERT INTO conns (sid, node, mode, exp) VALUES (?, ?, ?, ?)
+          ON CONFLICT (sid) DO UPDATE SET node = excluded.node, mode = excluded.mode, exp = excluded.exp`, s.id, n.id, mode, exp);
+      };
 
       if (PROXY_MODES.includes(mode)) {
-        return { mode, server: publicNode(n), exp, tor: false, block: true, manual, [responseKey(mode)]: clientBundle(n, mode) };
+        const bundle = clientBundle(n, mode);
+        await live();
+        return { mode, server: publicNode(n), exp, tor: false, block: true, manual, [responseKey(mode)]: bundle };
       }
       if (mode === 'ikev2' || mode === 'openvpn') {
         const acct = account(s, n);
         await agent(n, 'POST', '/accounts', { ...acct, exp, tor, block, manual, protocol: mode, ...(geo && { geo: true }) });
+        await live();
         const common = { mode, server: publicNode(n), exp, tor, block, manual, ...(geo && { geo: true }) };
         if (mode === 'ikev2') return { ...common, ikev2: { server: n.ikev2.host, remoteId: n.ikev2.remoteId || n.ikev2.host, username: acct.user, password: acct.pass, auth: 'eap-mschapv2', dns: n.ikev2.dns || '10.66.0.1' } };
         return { ...common, openvpn: { username: acct.user, password: acct.pass, profile: ovpnProfile(n) } };
@@ -398,13 +479,22 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
         const pub = String(body.publicKey || '');
         if (!/^[A-Za-z0-9+/]{43}=$/.test(pub)) fail(400, 'bad_public_key');
         const net = WG_NET[mode];
-        const old = await db.get('SELECT node, ip FROM wg_peers WHERE pubkey = ?', pub);
-        const ip = old && old.node === n.id && String(old.ip).startsWith(`${net}.`) ? String(old.ip) : await nextWgIp(db, n.id, net);
+        const columns = (await hasLeases(db)) ? 'pubkey, sid, node, ip, exp, manual' : 'pubkey, sid, node, ip';
+        const old = await db.get(`SELECT ${columns} FROM wg_peers WHERE pubkey = ?`, pub);
+        const keep = old && old.node === n.id && String(old.ip).startsWith(`${net}.`) ? String(old.ip) : null;
+        if (!old || old.sid !== s.id) await trimPeers(db, s.id, pub);
+        const ip = await reserveWgIp(db, { pubkey: pub, sid: s.id, node: n.id, exp, manual: manual ? 1 : 0 }, net, keep);
         // The same key moving between wg0 and awg0 on one node: drop it from the other interface first.
         if (old && old.node === n.id && String(old.ip) !== ip) await agent(n, 'POST', '/peers/remove', { publicKey: pub, ip: String(old.ip) }).catch(() => {});
-        await agent(n, 'POST', '/peers', { publicKey: pub, ip, tor, block, ...(geo && { geo: true }) });
-        await db.run(`INSERT INTO wg_peers (pubkey, sid, node, ip) VALUES (?, ?, ?, ?)
-          ON CONFLICT (pubkey) DO UPDATE SET node = excluded.node, ip = excluded.ip, sid = excluded.sid`, pub, s.id, n.id, ip);
+        try {
+          await agent(n, 'POST', '/peers', { publicKey: pub, ip, tor, block, exp, ...(geo && { geo: true }) });
+        } catch (e) {
+          // The node never got it: put the table back as it was.
+          if (old) await savePeer(db, { ...old, ip: String(old.ip) }).catch(() => {});
+          else await db.run('DELETE FROM wg_peers WHERE pubkey = ?', pub);
+          throw e;
+        }
+        await live();
         const cfg = mode === 'amneziawg' ? n.awg : n.wg;
         const base = { address: `${ip}/32`, dns: cfg.dns || n.wg?.dns || '10.66.0.1', peerPublicKey: cfg.publicKey, endpoint: cfg.endpoint, allowedIps: '0.0.0.0/0, ::/0', keepalive: 25 };
         if (mode === 'wireguard') return { mode, server: publicNode(n), exp, tor, block, ...(geo && { geo: true }), wireguard: base };
@@ -412,6 +502,7 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
         return { mode, server: publicNode(n), exp, tor, block, ...(geo && { geo: true }), amneziawg: { ...base, jc, jmin, jmax, s1, s2, h1, h2, h3, h4 } };
       }
       const token = sign({ sid: hash(s.id).slice(0, 16), node: n.id, exp, ...(tor && { tor: true }), ...(!block && { block: false }), ...(geo && { geo: true }) }, TOKEN_SECRET);
+      await live();
       return { mode: 'proxy', server: publicNode(n), exp, tor, block, ...(geo && { geo: true }), proxy: { scheme: n.proxy.scheme, host: n.proxy.host, port: n.proxy.port, username: 'veil', password: token } };
     },
 
@@ -422,11 +513,9 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       // IKEv2 / OpenVPN: this device's login lease ends on that node (set-ups for other devices keep their 7 days).
       const cn = c && (c.mode === 'ikev2' || c.mode === 'openvpn') && NODES.find((x) => x.id === c.node);
       if (cn) await agent(cn, 'POST', '/accounts/remove', { user: account(s, cn).user }).catch(() => {});
-      for (const p of await db.all('SELECT pubkey, node, ip FROM wg_peers WHERE sid = ?', s.id)) {
-        const n = NODES.find((x) => x.id === p.node);
-        if (n) await agent(n, 'POST', '/peers/remove', { publicKey: p.pubkey, ip: String(p.ip) }).catch(() => {});
-        await db.run('DELETE FROM wg_peers WHERE pubkey = ?', p.pubkey);
-      }
+      // The same goes for WireGuard: only this device's own keys, not the set-up files made for others.
+      const ownOnly = (await hasLeases(db)) ? ' AND manual = 0' : '';
+      for (const p of await db.all(`SELECT pubkey, node, ip FROM wg_peers WHERE sid = ?${ownOnly}`, s.id)) await dropPeer(db, p);
       return { ok: true };
     },
 
@@ -440,10 +529,13 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       if (body.active === true && now - t.last_beat >= 55_000 && t.minutes < MAX_MIN) {
         reason = await fraud.earnBlock(db, req, s, day());
         if (!reason) {
-          await db.run(`INSERT INTO usage (sid, day, minutes, last_beat) VALUES (?, ?, 1, ?)
-            ON CONFLICT (sid, day) DO UPDATE SET minutes = usage.minutes + 1, last_beat = excluded.last_beat`, s.id, day(), now);
-          await fraud.credited(db, req, s, day());
-          credited = true;
+          // The 55 s and daily limits are repeated inside the write: parallel heartbeats all
+          // read the same row above, and only one of them may add the minute.
+          const w = await db.run(`INSERT INTO usage (sid, day, minutes, last_beat) VALUES (?, ?, 1, ?)
+            ON CONFLICT (sid, day) DO UPDATE SET minutes = usage.minutes + 1, last_beat = excluded.last_beat
+            WHERE usage.last_beat <= ? AND usage.minutes < ?`, s.id, day(), now, now - 55_000, MAX_MIN);
+          credited = w.changes > 0;
+          if (credited) await fraud.credited(db, req, s, day());
         }
         if (reason) hold.set(s.id, reason); else hold.delete(s.id);
       }
@@ -460,7 +552,8 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       const n = NODES.find((x) => x.id === c.node);
       if (!n) return { blocked: 0, connected: false };
       const p = new URLSearchParams({ sid: hash(s.id).slice(0, 16) });
-      const wg = await db.get('SELECT ip FROM wg_peers WHERE sid = ? AND node = ?', s.id, n.id);
+      const own = (await hasLeases(db)) ? 'ORDER BY manual, exp DESC' : '';
+      const wg = await db.get(`SELECT ip FROM wg_peers WHERE sid = ? AND node = ? ${own} LIMIT 1`, s.id, n.id);
       if (wg) p.set('ip', String(wg.ip));
       if (c.mode === 'ikev2' || c.mode === 'openvpn') p.set('acct', account(s, n).user);
       try { const r = await agent(n, 'GET', `/blocked?${p}`); return { blocked: Number(r.blocked) || 0, connected: true }; }
@@ -570,18 +663,18 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
 
     'GET /admin/settlement-queue': async (db, req) => {
       admin(req);
-      // Group by the keyed wallet tag (stable across rows); each group carries one sample
-      // envelope plus its info binding so the settlement job can recover the address.
-      const queue = await db.all(`SELECT p.wallet_tag AS tag, MIN(p.wallet) AS sample,
-        (SELECT sid FROM payouts q WHERE q.wallet_tag = p.wallet_tag AND q.status = 'queued' LIMIT 1) AS "sampleSid",
-        ROUND(SUM(p.base_veil + p.pool_veil), 6) AS veil, COUNT(*) AS epochs
-        FROM payouts p WHERE p.status = 'queued' GROUP BY p.wallet_tag`);
-      return {
-        queue: queue.map((r) => ({
-          wallet: r.tag ? atrest.openPayout(r.sampleSid, r.sample) : null,
-          veil: num(r.veil), epochs: num(r.epochs),
-        })),
-      };
+      // Group by the keyed wallet tag (stable across claims; rows queued before tags existed hold
+      // the plain address). One row per group is opened to recover the address.
+      const groups = await db.all(`SELECT COALESCE(wallet_tag, wallet) AS tag, ROUND(SUM(base_veil + pool_veil), 6) AS veil, COUNT(*) AS epochs
+        FROM payouts WHERE status = 'queued' GROUP BY COALESCE(wallet_tag, wallet)`);
+      const queue = [];
+      for (const g of groups) {
+        // The envelope and the id it is bound to must come from the same row.
+        const row = g.tag == null ? null : await db.get(`SELECT p.sid, p.wallet, s.account FROM payouts p LEFT JOIN sessions s ON s.id = p.sid
+          WHERE p.status = 'queued' AND COALESCE(p.wallet_tag, p.wallet) = ? LIMIT 1`, g.tag);
+        queue.push({ wallet: row ? openClaim(row) : null, veil: num(g.veil), epochs: num(g.epochs) });
+      }
+      return { queue };
     },
   };
 
@@ -603,7 +696,7 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     }
   }
 
-  return { handle, closeEpoch, pollHealth, sweep, fraud, health, atrest };
+  return { handle, closeEpoch, pollHealth, sweep, purgeLeases, fraud, health, atrest };
 }
 
 // Parses a JSON body of at most 16 KB.

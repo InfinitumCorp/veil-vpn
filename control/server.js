@@ -30,6 +30,10 @@ for (const col of ['device_hash TEXT', 'platform TEXT', "flags TEXT NOT NULL DEF
   try { db.exec(`ALTER TABLE sessions ADD COLUMN ${col}`); } catch { /* already there */ }
 }
 try { db.exec('ALTER TABLE payouts ADD COLUMN wallet_tag TEXT'); } catch { /* already there */ }
+for (const col of ['exp INTEGER NOT NULL DEFAULT 0', 'manual INTEGER NOT NULL DEFAULT 0']) {
+  try { db.exec(`ALTER TABLE wg_peers ADD COLUMN ${col}`); } catch { /* already there */ }
+}
+db.exec('CREATE INDEX IF NOT EXISTS wg_peers_sid ON wg_peers (sid);');
 db.exec('CREATE INDEX IF NOT EXISTS sessions_device ON sessions (device_hash); CREATE INDEX IF NOT EXISTS sessions_wallet_tag ON sessions (wallet_tag); CREATE INDEX IF NOT EXISTS sessions_account ON sessions (account); CREATE INDEX IF NOT EXISTS payouts_wallet_tag ON payouts (wallet_tag);');
 
 // Async adapter over node:sqlite (see core.js).
@@ -58,7 +62,9 @@ try {
   });
 } catch (e) { console.error(e.message); process.exit(1); }
 const { fraud } = control;
-setInterval(() => fraud.purge(adb), 3_600_000).unref(); fraud.purge(adb);
+// Hourly: old network tags and finished VPN leases.
+const housekeeping = () => Promise.all([fraud.purge(adb), control.purgeLeases(adb)]).catch((e) => console.error(`housekeeping: ${e.message}`));
+setInterval(housekeeping, 3_600_000).unref(); housekeeping();
 
 // ---------- http ----------
 const send = (res, code, body) => {
@@ -74,7 +80,9 @@ const readText = (req) => new Promise((resolve, reject) => {
 
 const server = http.createServer(async (req, res) => {
   if (req.method === 'OPTIONS') return send(res, 204, {});
-  const url = new URL(req.url, 'http://x');
+  let url;
+  // "//" and the like do not parse, and an exception here would stop the whole server.
+  try { url = new URL(req.url, 'http://x'); } catch { return send(res, 400, { error: 'bad_request' }); }
   const xff = TRUST_PROXY && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
   const r = {
     method: req.method, path: url.pathname, query: url.searchParams,

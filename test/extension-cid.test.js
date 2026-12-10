@@ -73,6 +73,9 @@ test('extension: Sign in / Create a Cumulus ID, then sign out', async () => {
   await new Promise((r) => setTimeout(r, 10));
   assert.equal((await handlers.account()).error, 'cid_mismatch');
 
+  // An ad pass earned without signing in belongs to that anonymous session.
+  areas.local.set('pass', { pass: 'anon-pass', exp: Date.now() + 3_600_000 });
+
   // "Sign in with Cumulus ID", and the return page with the right state.
   await handlers.signIn({});
   const s2 = new URL(tabs[1]).searchParams.get('state');
@@ -83,6 +86,7 @@ test('extension: Sign in / Create a Cumulus ID, then sign out', async () => {
   assert.equal(acct.signedIn, true); assert.equal(acct.profile.email, 'alice@cumuluscloud.app');
   assert.ok(closed.includes(2));
   assert.deepEqual(await handlers.me(), { ok: 1 });
+  assert.equal(areas.local.has('pass'), false);   // the new session needs its own
 
   await handlers.signOut();
   assert.equal((await handlers.account()).signedIn, false);

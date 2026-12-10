@@ -70,7 +70,8 @@ test('agent relay: forwards with the agent secret, gated by PUBLIC_AGENT', async
   assert.equal(ok.status, 200);
   assert.equal((await ok.json()).load, 12);
 
-  // Off unless PUBLIC_AGENT matches the query token.
+  // Off without a token, even when PUBLIC_AGENT is configured.
+  assert.equal((await call('/agent/ams/health', { ...env, PUBLIC_AGENT: 'p'.repeat(32) })).status, 403);
   assert.equal((await call('/agent/ams/health')).status, 403);
   assert.equal((await call('/agent/ams/health?public=nope')).status, 403);
 
