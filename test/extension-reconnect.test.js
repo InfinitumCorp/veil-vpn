@@ -15,6 +15,7 @@ const area = (m) => ({
 const listeners = {}; const on = (name) => ({ addListener: (f) => { listeners[name] = f; } });
 let proxy = null;           // the browser-wide proxy setting
 let hold = null;            // while set, /v1/connect waits for it
+let refusePass = false;     // /v1/connect answers 402 pass_required
 const calls = [];
 const dir = mkdtempSync(path.join(tmpdir(), 'veil-ext-re-'));
 let handlers;
@@ -38,6 +39,7 @@ before(async () => {
     if (u.endsWith('/v1/session')) return Response.json({ token: 'anon.key' });
     if (u.endsWith('/v1/connect')) {
       await hold;
+      if (refusePass) return Response.json({ error: 'pass_required' }, { status: 402 });
       return Response.json({ exp: Date.now() + 900_000, server: { region: 'eu' }, proxy: { scheme: 'https', host: 'a.test', port: 443, username: 'veil', password: 't' } });
     }
     return Response.json({ ok: true });
@@ -74,4 +76,12 @@ test('signing out tells the server to disconnect before the session is dropped',
   calls.length = 0;
   await handlers.signOut();
   assert.deepEqual(calls.filter((c) => c === '/v1/disconnect' || c === '/v1/session'), ['/v1/disconnect']);
+});
+
+test('a pass the server refuses is forgotten, so the ad is offered again', async () => {
+  areas.local.set('pass', { pass: 'stale', exp: Date.now() + 3_600_000 });
+  refusePass = true;
+  await assert.rejects(handlers.connect({ server: 'a' }), /pass_required/);
+  refusePass = false;
+  assert.equal(areas.local.has('pass'), false);
 });

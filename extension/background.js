@@ -49,6 +49,9 @@ async function api(path, { method = 'GET', body } = {}, retried = false) {
     throw new Error('sign_in_required');
   }
   const j = await r.json().catch(() => ({}));
+  // The server refuses the stored pass (another session's, or expired by its clock): forget it,
+  // so the ad gate is offered again instead of the app believing it is still unlocked.
+  if (j.error === 'pass_required') await S.local.remove('pass');
   if (!r.ok) throw new Error(j.error || `http_${r.status}`);
   return j;
 }
@@ -94,6 +97,7 @@ async function finishSignIn(url, tabId) {
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.token) throw new Error(j.error || 'cid_failed');
+    await S.local.remove('pass');   // earned on the session this one replaces
     await S.local.set({ session: j.token, cid: { profile: { username: tok.profile?.username || null, email: tok.profile?.email || null }, token: tok.access_token } });
   } catch (e) {
     await set('local', 'cidError', e.message);

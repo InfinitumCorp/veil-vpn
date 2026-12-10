@@ -87,7 +87,8 @@ object CidSignIn {
     }
 
     fun signOut(ctx: Context) {
-        prefs(ctx).edit().remove("session").remove("cid_profile").apply()
+        // The ad pass belongs to this session, so it goes too.
+        prefs(ctx).edit().remove("session").remove("cid_profile").remove("pass").remove("pass_exp").apply()
     }
 
     private fun post(url: String, body: JSONObject): JSONObject {
