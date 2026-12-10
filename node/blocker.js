@@ -16,7 +16,8 @@ export function loadBlocklist(paths) {
       if (!line) continue;
       const parts = line.split(/\s+/);
       const d = parts.length > 1 ? parts[1] : parts[0];
-      if (/^[a-z0-9.-]+\.[a-z]{2,}$/.test(d) && d !== 'localhost') set.add(d);
+      // The last label is letters, or punycode (xn--p1ai is .рф). Never digits, so addresses are skipped.
+      if (/^[a-z0-9_.-]+\.(?:[a-z]{2,}|xn--[a-z0-9-]+)$/.test(d) && d !== 'localhost') set.add(d);
     }
   }
   return set;
@@ -124,6 +125,8 @@ export function startDnsFilter({ listen, upstream, list, counter, allows, geoMat
   const udpReady = new Promise((resolve, reject) => { sock.once('error', reject); sock.bind(lp, lh, resolve); });
   const tcpReady = new Promise((resolve, reject) => { tcp.once('error', reject); tcp.listen(lp, lh, resolve); });
   return Promise.all([udpReady, tcpReady]).then(() => {
+    // A socket error with no listener stops the whole node, and the one above is used up by the bind.
+    for (const s of [sock, tcp]) s.removeAllListeners('error').on('error', (e) => console.error(`dns filter: ${e.message}`));
     console.log(`dns filter on ${listen} -> ${upstream}`);
     return { close: () => { sock.close(); tcp.close(); } };
   });

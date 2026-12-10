@@ -3,7 +3,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import dgram from 'node:dgram';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { sign } from '../shared/token.js';
@@ -103,4 +103,14 @@ test('a hook call with an empty or null body is refused, not a crash', async () 
     assert.equal(r.status, 400, `body ${JSON.stringify(body)}`);
   }
   assert.equal((await health()).node, 'agent-test');
+});
+
+test('blocklist: punycode and underscore names load; addresses do not', async () => {
+  const { loadBlocklist, isBlocked } = await import('../node/blocker.js');
+  const file = path.join(mkdtempSync(path.join(tmpdir(), 'veil-list-')), 'list.txt');
+  writeFileSync(file, '0.0.0.0 ads.xn--p1ai\n0.0.0.0 tracking_pixel.example.com\nxn--e1afmkfd.xn--p1ai\n0.0.0.0 0.0.0.0\n127.0.0.1 localhost\n');
+  const set = loadBlocklist([file]);
+  assert.deepEqual([...set].sort(), ['ads.xn--p1ai', 'tracking_pixel.example.com', 'xn--e1afmkfd.xn--p1ai']);
+  assert.ok(isBlocked(set, 'cdn.ads.xn--p1ai'));
+  rmSync(path.dirname(file), { recursive: true, force: true });
 });
