@@ -18,7 +18,7 @@
 //
 // Request `req`: { method, path, query: URLSearchParams, header(name), ip }. `ip` is used only as an
 // in-memory rate-limit key and for the daily-keyed network hash in fraud.js; it is never stored.
-import { randomBytes, createHash, createHmac } from 'node:crypto';
+import { randomBytes, randomInt, createHash, createHmac } from 'node:crypto';
 import { sign, verify } from '../shared/token.js';
 import { modesOf, clientBundle, serviceBlocks, PROXY_MODES, responseKey, issues } from '../shared/proxyproto.js';
 import { createFraud } from './fraud.js';
@@ -179,10 +179,22 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
   // ---------- domain ----------
   // WireGuard peers get 10.66.0.0/16 (wg0); AmneziaWG peers 10.70.0.0/16 (awg0). 10.67-10.69 are IKEv2 / OpenVPN.
   const WG_NET = { wireguard: '10.66', amneziawg: '10.70' };
-  async function nextWgIp(db, nodeId, net = '10.66') {
+  // The `skip`-th free address on the node (0 = the lowest).
+  async function nextWgIp(db, nodeId, net, skip = 0) {
     const used = new Set((await db.all('SELECT ip FROM wg_peers WHERE node = ?', nodeId)).map((r) => String(r.ip)));
-    for (let i = 2; i < 65_000; i++) { const ip = `${net}.${i >> 8}.${i & 255}`; if (!used.has(ip)) return ip; }
+    for (let i = 2; i < 65_000; i++) { const ip = `${net}.${i >> 8}.${i & 255}`; if (!used.has(ip) && skip-- <= 0) return ip; }
     fail(503, 'server_full');
+  }
+  const savePeer = (db, pub, sid, node, ip) => db.run(`INSERT INTO wg_peers (pubkey, sid, node, ip) VALUES (?, ?, ?, ?)
+    ON CONFLICT (pubkey) DO UPDATE SET node = excluded.node, ip = excluded.ip, sid = excluded.sid`, pub, sid, node, ip);
+  // Takes an address for this key before the node hears about it. UNIQUE (node, ip) settles a tie
+  // between devices connecting at once; the loser picks again, spread out so they stop colliding.
+  async function reserveWgIp(db, pub, sid, nodeId, net, keep) {
+    for (let attempt = 0; ; attempt++) {
+      const ip = (attempt === 0 && keep) || await nextWgIp(db, nodeId, net, attempt && randomInt(8 * attempt));
+      try { await savePeer(db, pub, sid, nodeId, ip); return ip; }
+      catch (e) { if (attempt >= 8 || !/unique|duplicate key/i.test(e.message)) throw e; }
+    }
   }
 
   // IKEv2 (EAP-MSCHAPv2) and OpenVPN logins. Derived from the session, so they stay the same across
@@ -409,13 +421,19 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
         const pub = String(body.publicKey || '');
         if (!/^[A-Za-z0-9+/]{43}=$/.test(pub)) fail(400, 'bad_public_key');
         const net = WG_NET[mode];
-        const old = await db.get('SELECT node, ip FROM wg_peers WHERE pubkey = ?', pub);
-        const ip = old && old.node === n.id && String(old.ip).startsWith(`${net}.`) ? String(old.ip) : await nextWgIp(db, n.id, net);
+        const old = await db.get('SELECT sid, node, ip FROM wg_peers WHERE pubkey = ?', pub);
+        const keep = old && old.node === n.id && String(old.ip).startsWith(`${net}.`) ? String(old.ip) : null;
+        const ip = await reserveWgIp(db, pub, s.id, n.id, net, keep);
         // The same key moving between wg0 and awg0 on one node: drop it from the other interface first.
         if (old && old.node === n.id && String(old.ip) !== ip) await agent(n, 'POST', '/peers/remove', { publicKey: pub, ip: String(old.ip) }).catch(() => {});
-        await agent(n, 'POST', '/peers', { publicKey: pub, ip, tor, block, exp, ...(geo && { geo: true }) });
-        await db.run(`INSERT INTO wg_peers (pubkey, sid, node, ip) VALUES (?, ?, ?, ?)
-          ON CONFLICT (pubkey) DO UPDATE SET node = excluded.node, ip = excluded.ip, sid = excluded.sid`, pub, s.id, n.id, ip);
+        try {
+          await agent(n, 'POST', '/peers', { publicKey: pub, ip, tor, block, exp, ...(geo && { geo: true }) });
+        } catch (e) {
+          // The node never got it: put the table back as it was.
+          if (old) await savePeer(db, pub, old.sid, old.node, String(old.ip)).catch(() => {});
+          else await db.run('DELETE FROM wg_peers WHERE pubkey = ?', pub);
+          throw e;
+        }
         const cfg = mode === 'amneziawg' ? n.awg : n.wg;
         const base = { address: `${ip}/32`, dns: cfg.dns || n.wg?.dns || '10.66.0.1', peerPublicKey: cfg.publicKey, endpoint: cfg.endpoint, allowedIps: '0.0.0.0/0, ::/0', keepalive: 25 };
         if (mode === 'wireguard') return { mode, server: publicNode(n), exp, tor, block, ...(geo && { geo: true }), wireguard: base };

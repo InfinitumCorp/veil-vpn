@@ -11,16 +11,19 @@ const dir = mkdtempSync(path.join(tmpdir(), 'veil-money-'));
 const ADMIN = 'test-admin-key-0123456789abcdef';
 Object.assign(process.env, {
   NODE_ENV: 'development', TOKEN_SECRET: 'test-token-secret-0123456789abcdef', AGENT_SECRET: 'test-agent-secret-0123456789abcdef',
-  ADMIN_KEY: ADMIN, DB_PATH: path.join(dir, 'veil.db'), NODES_FILE: path.join(dir, 'nodes.json'), BILLING_ME_URL: '',
+  ADMIN_KEY: ADMIN, DB_PATH: path.join(dir, 'veil.db'), NODES_FILE: path.join(dir, 'nodes.json'), BILLING_ME_URL: '', TRUST_PROXY: '1',
   INF512_MASTER_KEY: randomBytes(64).toString('hex'), CID_ISSUER: 'http://127.0.0.1:19702',
 });
-writeFileSync(process.env.NODES_FILE, JSON.stringify([{ id: 'a', city: 'A', country: 'A', flag: 'a', region: 'global', agentUrl: 'http://127.0.0.1:19703', proxy: { scheme: 'http', host: '127.0.0.1', port: 1 } }]));
+writeFileSync(process.env.NODES_FILE, JSON.stringify([{ id: 'a', city: 'A', country: 'A', flag: 'a', region: 'global', agentUrl: 'http://127.0.0.1:19703', proxy: { scheme: 'http', host: '127.0.0.1', port: 1 } },
+  { id: 'w', city: 'W', country: 'W', flag: 'w', region: 'global', agentUrl: 'http://127.0.0.1:19703', proxy: { scheme: 'http', host: '127.0.0.1', port: 1 }, wg: { endpoint: '127.0.0.1:51820', publicKey: 'A'.repeat(43) + '=' } }]));
 
-let server, db, control, issuer;
+let server, db, control, issuer, agent, refuse = false, ip = 0;
+const told = new Map(); // public key -> address the node was given
 const call = async (p, { method = 'GET', body, token, admin, device } = {}) => {
+  ip++; // a fresh client address each time, so the per-address session limit stays out of the way
   const r = await fetch(`http://127.0.0.1:19701${p}`, { method, body: body && JSON.stringify(body), headers: {
     ...(token && { authorization: `Bearer ${token}` }), ...(admin && { authorization: `Bearer ${ADMIN}` }),
-    ...(device && { 'x-veil-device': device }),
+    ...(device && { 'x-veil-device': device }), 'x-forwarded-for': `203.0.113.${ip % 250}`,
   } });
   return { status: r.status, body: await r.json() };
 };
@@ -31,12 +34,20 @@ const accrue = (token, day, veil) => db.prepare(`INSERT INTO payouts (sid, day, 
 before(async () => {
   issuer = http.createServer((req, res) => res.end(JSON.stringify({ cid: req.headers.authorization.split(' ')[1].split('-')[0] })));
   await new Promise((r) => issuer.listen(19702, '127.0.0.1', r));
+  agent = http.createServer((req, res) => {
+    let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => {
+      if (req.url === '/peers' && refuse) { res.writeHead(500); return res.end('{}'); }
+      if (req.url === '/peers') { const p = JSON.parse(b); told.set(p.publicKey, p.ip); }
+      res.end('{"ok":true}');
+    });
+  });
+  await new Promise((r) => agent.listen(19703, '127.0.0.1', r));
   const c = await import('../control/server.js');
   server = await c.start(19701);
   db = c.db;
   control = c.__control;
 });
-after(() => { server.close(); server.closeAllConnections(); issuer.close(); db.close(); rmSync(dir, { recursive: true, force: true }); });
+after(() => { server.close(); server.closeAllConnections(); issuer.close(); agent.close(); agent.closeAllConnections(); db.close(); rmSync(dir, { recursive: true, force: true }); });
 
 test('the settlement queue decrypts every claim: signed in, anonymous, and claimed more than once', async () => {
   const WALLET_A = '7'.repeat(40), WALLET_B = '9'.repeat(40);
@@ -80,4 +91,27 @@ test('the same ad event sent at the same moment counts once', async () => {
   const all = await inParallel(8, '/v1/ads/event', t, { ad, kind: 'view' });
   assert.equal(all.filter(([, b]) => b.counted).length, 1);
   assert.equal(db.prepare('SELECT views FROM member_ads WHERE sid = ?').get(sid(t)).views, 1);
+});
+
+test('devices connecting at the same moment each get their own WireGuard address', async () => {
+  const tokens = [];
+  for (let i = 0; i < 6; i++) tokens.push(await session());
+  const all = await Promise.all(tokens.map((t, i) => control.handle(slowDb, {
+    method: 'POST', path: '/v1/connect', query: new URLSearchParams(), ip: '198.51.100.9',
+    header: (k) => ({ authorization: `Bearer ${t}` })[k],
+  }, async () => ({ server: 'w', mode: 'wireguard', publicKey: `${String.fromCharCode(65 + i).repeat(43)}=` }))));
+  assert.deepEqual(all.map(([code]) => code), Array(6).fill(200), JSON.stringify(all.map(([, b]) => b.error)));
+  assert.equal(new Set(all.map(([, b]) => b.wireguard.address)).size, 6);
+  // The node was told the same addresses the database holds.
+  for (const r of db.prepare('SELECT pubkey, ip FROM wg_peers').all()) assert.equal(told.get(r.pubkey), r.ip);
+});
+
+test('a node that refuses the peer does not leave its address reserved', async () => {
+  const t = await session();
+  const key = `${'z'.repeat(43)}=`;
+  refuse = true;
+  const r = await call('/v1/connect', { method: 'POST', token: t, body: { server: 'w', mode: 'wireguard', publicKey: key } });
+  refuse = false;
+  assert.equal(r.status, 502);
+  assert.equal(db.prepare('SELECT COUNT(*) AS c FROM wg_peers WHERE pubkey = ?').get(key).c, 0);
 });
