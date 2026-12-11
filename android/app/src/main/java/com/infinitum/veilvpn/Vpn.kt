@@ -122,6 +122,26 @@ object Vpn {
         lastError = null
     }
 
+    /** A tunnel that was already running when a new connect was asked for. */
+    class Running(val server: String, val state: String, val since: Long)
+
+    @Synchronized
+    fun running(): Running? = server?.takeIf { state != "off" }?.let { Running(it, state, since) }
+
+    /**
+     * Switching server or protocol failed before the service took over, so [was] is still carrying
+     * traffic. Reporting "off" here would show the VPN as down while it is up, and stop its renewals.
+     */
+    @Synchronized
+    fun restore(was: Running) {
+        if (state == "off") return   // the user disconnected meanwhile
+        server = was.server
+        state = was.state
+        since = was.since
+        awaitingSince = if (was.state == "connecting") System.currentTimeMillis() else 0L
+        lastError = null
+    }
+
     /** WireGuard got a handshake but its data is not coming back: the network is dropping it. */
     fun stalled(): Boolean {
         if (protocol != "wireguard" || state != "on" || onRx < 0 || since == 0L) return false
@@ -295,7 +315,8 @@ object Vpn {
             if (wantGeo) body.put("geo", true)   // the server applies it to the HTTPS proxy; VLESS ignores it
             return api.call("POST", "/v1/connect", body)
         }
-        var mode = if (reconnect && protocol == "proxy" && XrayVpnService.isUp()) "proxy" else "vless"
+        // Only the HTTPS proxy can go through Tor: the server turns Tor off for VLESS.
+        var mode = if (wantTor || (reconnect && protocol == "proxy" && XrayVpnService.isUp())) "proxy" else "vless"
         val r = try { call(mode) } catch (e: ApiError) {
             // Nodes without VLESS (or with Xray down) say so; their HTTPS proxy is always there.
             if (mode == "vless" && (e.code == "vless_unavailable" || e.code == "server_offline")) { mode = "proxy"; call(mode) } else throw e

@@ -57,7 +57,9 @@ object CidSignIn {
     }
 
     /** True when [uri] is a sign-in coming back to this app. */
-    fun isReturn(uri: Uri?): Boolean = uri != null && uri.getQueryParameter("code") != null && (
+    // isHierarchical first: any app can send this exported activity "mailto:x", and reading a query
+    // parameter from such a URI throws, which would take the app and its tunnel down.
+    fun isReturn(uri: Uri?): Boolean = uri != null && uri.isHierarchical && uri.getQueryParameter("code") != null && (
         (uri.scheme == BuildConfig.CID_SCHEME && uri.host == "cid") ||
             (uri.scheme == "https" && uri.host == Uri.parse(BuildConfig.CID_RETURN).host && uri.path?.startsWith("/app-signin") == true))
 
