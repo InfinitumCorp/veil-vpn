@@ -12,7 +12,11 @@ export function sign(payload, secret) {
 
 export function verify(token, secret, now = Date.now()) {
   if (typeof token !== 'string' || token.length > 1024) return null;
-  const [body, mac] = token.split('.');
+  // Exactly "body.mac". Per-token limits (node tunnels, one ad view per ticket) key on the token
+  // string, so "token.1", "token.2"... must not pass as new tokens.
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [body, mac] = parts;
   if (!body || !mac) return null;
   const want = Buffer.from(createHmac('sha256', secret).update(body).digest('base64url'));
   const got = Buffer.from(mac);
