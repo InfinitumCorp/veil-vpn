@@ -68,10 +68,14 @@ test('extension: Sign in / Create a Cumulus ID, then sign out', async () => {
   assert.equal(auth.searchParams.get('code_challenge_method'), 'S256');
   const state = auth.searchParams.get('state');
 
-  // A return with the wrong state is refused.
+  // A return with the wrong state (any page can open that URL) is ignored: no code trade, no error,
+  // the tab is left alone, and the person's pending sign-in survives.
+  const before = calls.length;
   await listeners.tabUpdated(1, { url: `https://infinitumveilvpn.app/app-signin/?to=ext&code=x&state=wrong` });
   await new Promise((r) => setTimeout(r, 10));
-  assert.equal((await handlers.account()).error, 'cid_mismatch');
+  assert.equal((await handlers.account()).error, undefined);
+  assert.equal(calls.length, before); assert.equal(closed.length, 0);
+  assert.equal(areas.local.get('cidPending').state, state);
 
   // An ad pass earned without signing in belongs to that anonymous session.
   areas.local.set('pass', { pass: 'anon-pass', exp: Date.now() + 3_600_000 });

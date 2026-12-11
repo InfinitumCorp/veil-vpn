@@ -40,7 +40,11 @@ export async function agentRelay(request, env, url, nodes, fetchFn = fetch) {
   // be able to send the agent secret somewhere else.
   const target = new URL(configured.origin);
   target.pathname = `${basePath}/${rest.join('/')}`;
-  target.search = configured.search;
+  // The caller's own query goes along (GET /blocked?sid=… means nothing without it), all but the
+  // relay token, which is for this Worker and not for the node.
+  const query = new URLSearchParams(configured.search);
+  for (const [k, v] of url.searchParams) if (k !== 'public') query.append(k, v);
+  target.search = query.toString();
   const res = await fetchFn(target, {
     method: request.method,
     headers: { authorization: `Bearer ${env.AGENT_SECRET}`, 'content-type': request.headers.get('content-type') || 'application/json' },

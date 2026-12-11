@@ -98,18 +98,25 @@ export function startDnsFilter({ listen, upstream, list, counter, allows, geoMat
     fwd.send(msg, up, uh);
   });
   // DNS over TCP (used for large answers): same rules, messages carry a 2-byte length prefix.
+  // Each message opens its own upstream connection, so a client gets at most TCP_INFLIGHT at once
+  // and messages too short to be DNS (a run of zero-length frames) open none.
+  const TCP_INFLIGHT = 16;
   const tcp = net.createServer((c) => {
     let buf = Buffer.alloc(0);
+    let inflight = 0;
     c.setTimeout(10_000, () => c.destroy());
     c.on('error', () => {});
     c.on('data', (d) => {
       buf = Buffer.concat([buf, d]);
       while (buf.length >= 2 && buf.length >= 2 + buf.readUInt16BE(0)) {
         const msg = buf.subarray(2, 2 + buf.readUInt16BE(0)); buf = buf.subarray(2 + msg.length);
+        if (msg.length < 12) continue;
+        if (inflight >= TCP_INFLIGHT) { c.destroy(); return; }
         const name = queryName(msg);
         const ip = String(c.remoteAddress || '').replace(/^::ffff:/, '');
         if (name && !allows(ip) && blockedName(name, ip)) { counter.add(ip); c.write(framed(nxdomain(msg))); continue; }
         const up = net.connect(uport, uh, () => up.write(framed(msg)));
+        inflight++; up.once('close', () => { inflight--; });
         let ub = Buffer.alloc(0);
         up.setTimeout(4000, () => up.destroy());
         up.on('error', () => {});
