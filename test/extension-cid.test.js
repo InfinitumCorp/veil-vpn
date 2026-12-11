@@ -77,6 +77,15 @@ test('extension: Sign in / Create a Cumulus ID, then sign out', async () => {
   assert.equal(calls.length, before); assert.equal(closed.length, 0);
   assert.equal(areas.local.get('cidPending').state, state);
 
+  // The person cancels at Cumulus ID: it sends them back with ?error= and no code. The pending
+  // sign-in ends, the tab closes, nothing is traded, and the popup gets an error to show once.
+  await listeners.tabUpdated(1, { url: `https://infinitumveilvpn.app/app-signin/?to=ext&error=access_denied&state=${state}` });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(calls.length, before); assert.ok(closed.includes(1));
+  assert.equal(areas.local.has('cidPending'), false);
+  assert.equal((await handlers.account()).error, 'cid_failed');
+  assert.equal((await handlers.account()).error, undefined);
+
   // An ad pass earned without signing in belongs to that anonymous session.
   areas.local.set('pass', { pass: 'anon-pass', exp: Date.now() + 3_600_000 });
 

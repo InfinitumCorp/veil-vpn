@@ -95,6 +95,8 @@ async function finishOnce(q, tabId) {
   if (q.get('state') !== pending.state) return;
   await S.local.remove('cidPending');
   try {
+    // Cumulus ID sends the person back with ?error= (and no code) when they cancel or it refuses.
+    if (!q.get('code')) throw new Error('cid_failed');
     let tok;
     try {
       const r = await fetch(new URL('/api/id/token', CID_ISSUER), {
@@ -134,7 +136,7 @@ async function signOut() {
   return { signedIn: false };
 }
 chrome.tabs.onUpdated.addListener((tabId, info) => {
-  if (info.url && info.url.startsWith(CID_RETURN.split('?')[0]) && new URL(info.url).searchParams.has('code')) finishSignIn(info.url, tabId);
+  if (info.url && info.url.startsWith(CID_RETURN.split('?')[0]) && ['code', 'error'].some((k) => new URL(info.url).searchParams.has(k))) finishSignIn(info.url, tabId);
 });
 
 // ---------- proxy control ----------
