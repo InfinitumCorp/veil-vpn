@@ -188,3 +188,14 @@ test('one ad ticket counts one view, however often it is sent', async (ctx) => {
   assert.ok(again[1].pass);
   assert.equal(views(), 1);
 });
+
+test('banning a session also voids what it had already claimed but not been paid', async () => {
+  const cheat = await session();
+  assert.equal((await call('/v1/wallet', { method: 'POST', token: cheat, body: { address: '5'.repeat(40) } })).status, 200);
+  accrue(cheat, '2026-02-01', 100);
+  assert.equal((await call('/v1/claim', { method: 'POST', token: cheat })).body.queued, 1);
+  const queued = async () => (await call('/admin/settlement-queue', { admin: true })).body.queue.some((r) => r.wallet === '5'.repeat(40));
+  assert.equal(await queued(), true);
+  assert.equal((await call('/admin/fraud/ban', { method: 'POST', admin: true, body: { sid: sid(cheat) } })).body.voided, 1);
+  assert.equal(await queued(), false);
+});

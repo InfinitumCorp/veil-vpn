@@ -133,7 +133,8 @@ export function createFraud({ secret, maxMinutes, env }) {
   }
   async function ban(db, sid) {
     await addFlag(db, sid, 'banned');
-    return (await db.run(`UPDATE payouts SET status = 'void' WHERE sid = ? AND status IN ('held', 'accrued')`, sid)).changes;
+    // 'queued' too: claimed but not yet paid, so it must not reach the settlement job.
+    return (await db.run(`UPDATE payouts SET status = 'void' WHERE sid = ? AND status IN ('held', 'accrued', 'queued')`, sid)).changes;
   }
   const purge = (db) => db.run('DELETE FROM net_day WHERE day < ?', day(Date.now() - 3 * 86_400_000));
 
