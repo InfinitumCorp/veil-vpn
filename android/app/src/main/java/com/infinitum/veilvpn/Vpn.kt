@@ -293,6 +293,8 @@ object Vpn {
         val switching = protocol != "ikev2"
         if (switching) {
             runCatching { backend(ctx).setState(tunnel, Tunnel.State.DOWN, null) }
+            // Coming off VLESS / the HTTPS proxy: that VpnService (and Xray) would otherwise keep running.
+            if (protocol in XRAY_MODES) XrayVpnService.stop(ctx)
             peerKey = null; assignedIp = null
         }
         protocol = "ikev2"
