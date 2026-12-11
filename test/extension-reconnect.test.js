@@ -5,6 +5,7 @@ import { mkdtempSync, copyFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { installFakeIdb } from './helpers/fake-idb.js';
 
 const areas = { local: new Map(), session: new Map() };
 const area = (m) => ({
@@ -21,7 +22,9 @@ const dir = mkdtempSync(path.join(tmpdir(), 'veil-ext-re-'));
 let handlers;
 
 before(async () => {
+  installFakeIdb();
   copyFileSync(new URL('../extension/background.js', import.meta.url), path.join(dir, 'background.js'));
+  copyFileSync(new URL('../extension/inf512.js', import.meta.url), path.join(dir, 'inf512.js'));
   writeFileSync(path.join(dir, 'config.js'), 'export const CONTROL_URL = "https://api.test";\nexport const CID_ISSUER = "https://id.test";\nexport const CID_RETURN = "https://site.test/app-signin/";\n');
   globalThis.chrome = {
     storage: { local: area(areas.local), session: area(areas.session) },

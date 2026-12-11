@@ -26,7 +26,7 @@ const copyI18n = (dest) => { mkdirSync(path.join(dest, 'i18n'), { recursive: tru
 const out = p('dist/extension');
 rmSync(out, { recursive: true, force: true });
 mkdirSync(p('dist/extension/icons'), { recursive: true });
-for (const f of ['manifest.json', 'background.js']) cpSync(p('extension', f), path.join(out, f));
+for (const f of ['manifest.json', 'background.js', 'inf512.js']) cpSync(p('extension', f), path.join(out, f));
 for (const f of ['app.css', 'app.js', 'connect-target.js', 'economics.js', 'icon.svg', 'firm-suite.js', 'firm-suite.css']) cpSync(p('veil-vpn', f), path.join(out, f));
 copyI18n(out);
 cpSync(p('extension/_locales'), path.join(out, '_locales'), { recursive: true });

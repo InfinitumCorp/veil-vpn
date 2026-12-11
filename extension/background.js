@@ -2,10 +2,18 @@
 // Routes this browser's traffic through a VEIL node's HTTPS proxy, answers its auth
 // challenge with a short-lived token, sends reward heartbeats and enforces the kill switch.
 import { CONTROL_URL, CID_ISSUER, CID_RETURN } from './config.js';
+import { seal, open as openSealed, isSealed } from './inf512.js';
 
 const S = { local: chrome.storage.local, session: chrome.storage.session };
-const get = async (area, k) => (await S[area].get(k))[k];
-const set = (area, k, v) => S[area].set({ [k]: v });
+// Secrets in chrome.storage.local (session token, Cumulus ID token, ad pass) are sealed with inf512-v1.
+// A value saved in plain text by an older version is read as-is and sealed the next time it is written.
+const SECRET = new Set(['session', 'cid', 'pass']);
+const get = async (area, k) => {
+  const v = (await S[area].get(k))[k];
+  if (area !== 'local' || !SECRET.has(k) || !isSealed(v)) return v;
+  try { return await openSealed(v, k); } catch { await S.local.remove(k); return undefined; }
+};
+const set = async (area, k, v) => S[area].set({ [k]: area === 'local' && SECRET.has(k) ? await seal(v, k) : v });
 const DEFAULTS = { block: true, geo: false, kill: true, tor: false, auto: false, earn: true, proto: 'HTTPS' };
 const settings = async () => ({ ...DEFAULTS, ...(await get('local', 'settings')) });
 
@@ -112,7 +120,8 @@ async function finishOnce(q, tabId) {
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.token) throw new Error(j.error || 'cid_failed');
     await S.local.remove('pass');   // earned on the session this one replaces
-    await S.local.set({ session: j.token, cid: { profile: { username: tok.profile?.username || null, email: tok.profile?.email || null }, token: tok.access_token } });
+    await set('local', 'session', j.token);
+    await set('local', 'cid', { profile: { username: tok.profile?.username || null, email: tok.profile?.email || null }, token: tok.access_token });
   } catch (e) {
     await set('local', 'cidError', e.message);
   }

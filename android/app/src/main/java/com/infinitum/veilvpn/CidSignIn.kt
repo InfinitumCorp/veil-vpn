@@ -29,12 +29,12 @@ object CidSignIn {
     private fun b64(bytes: ByteArray) = Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
     private fun random(n: Int) = b64(ByteArray(n).also { SecureRandom().nextBytes(it) })
 
-    fun signedIn(ctx: Context): Boolean = prefs(ctx).getString("session", null) != null && prefs(ctx).getString("cid_profile", null) != null
+    fun signedIn(ctx: Context): Boolean = SecurePrefs.get(ctx, prefs(ctx), "session") != null && SecurePrefs.get(ctx, prefs(ctx), "cid_profile") != null
 
     fun account(ctx: Context): JSONObject {
         val p = prefs(ctx)
         val out = JSONObject().put("signedIn", signedIn(ctx))
-            .put("profile", p.getString("cid_profile", null)?.let { JSONObject(it) } ?: JSONObject.NULL)
+            .put("profile", SecurePrefs.get(ctx, p, "cid_profile")?.let { JSONObject(it) } ?: JSONObject.NULL)
         p.getString("cid_error", null)?.let { out.put("error", it); p.edit().remove("cid_error").apply() }
         return out
     }
@@ -85,7 +85,7 @@ object CidSignIn {
             val access = tok.optString("access_token").takeIf { it.isNotEmpty() } ?: throw ApiError("cid_failed")
             ControlApi(ctx).signIn(access)
             val profile = tok.optJSONObject("profile") ?: JSONObject()
-            p.edit().putString("cid_profile", JSONObject()
+            SecurePrefs.put(ctx, p.edit(), "cid_profile", JSONObject()
                 .put("username", profile.opt("username") ?: JSONObject.NULL)
                 .put("email", profile.opt("email") ?: JSONObject.NULL).toString()).apply()
         } catch (e: ApiError) {

@@ -6,10 +6,13 @@ import { mkdtempSync, copyFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { installFakeIdb } from './helpers/fake-idb.js';
 
 test('extension: Sign in / Create a Cumulus ID, then sign out', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'veil-ext-'));
+  installFakeIdb();
   copyFileSync(new URL('../extension/background.js', import.meta.url), path.join(dir, 'background.js'));
+  copyFileSync(new URL('../extension/inf512.js', import.meta.url), path.join(dir, 'inf512.js'));
   writeFileSync(path.join(dir, 'config.js'), 'export const CONTROL_URL = "https://api.test";\n'
     + 'export const CID_ISSUER = "https://ru-mirror.test";\nexport const CID_RETURN = "https://infinitumveilvpn.app/app-signin/?to=ext";\n');
 
@@ -102,6 +105,9 @@ test('extension: Sign in / Create a Cumulus ID, then sign out', async () => {
   const acct = await handlers.account();
   assert.equal(acct.signedIn, true); assert.equal(acct.profile.email, 'alice@cumuluscloud.app');
   assert.ok(closed.includes(2));
+  // inf512-v1: the session and Cumulus ID tokens are sealed in storage, never plain text.
+  for (const k of ['session', 'cid']) assert.match(areas.local.get(k), /^SU5GN/, `${k} sealed`);
+  assert.ok(!JSON.stringify([...areas.local]).includes('alice@cumuluscloud.app'));
   assert.deepEqual(await handlers.me(), { ok: 1 });
   assert.equal(areas.local.has('pass'), false);   // the new session needs its own
 
