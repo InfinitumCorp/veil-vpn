@@ -2,6 +2,7 @@ package com.infinitum.veilvpn
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -74,6 +75,11 @@ class MainActivity : ComponentActivity() {
         d.await()
     }
 
+    /** A phone with no app for a link (no browser, say) must not crash VEIL and take the tunnel with it. */
+    private fun openSafely(open: () -> Unit) {
+        try { open() } catch (e: ActivityNotFoundException) { android.util.Log.w("VEIL", "nothing can open this link", e) }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -96,7 +102,7 @@ class MainActivity : ComponentActivity() {
                 // Anything outside the bundled interface (ads, links) opens in the user's browser.
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     if (request.url.host == "appassets.androidplatform.net") return false
-                    startActivity(Intent(Intent.ACTION_VIEW, request.url))
+                    openSafely { startActivity(Intent(Intent.ACTION_VIEW, request.url)) }
                     return true
                 }
             }
@@ -109,8 +115,8 @@ class MainActivity : ComponentActivity() {
                 runOnUiThread { web.evaluateJavascript(js, null) }
             },
             askVpnPermission = ::askVpnPermission,
-            openVpnSettings = { runOnUiThread { startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) } },
-            startSignIn = { create -> runOnUiThread { CidSignIn.start(this, create) } },
+            openVpnSettings = { runOnUiThread { openSafely { startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) } } },
+            startSignIn = { create -> runOnUiThread { openSafely { CidSignIn.start(this, create) } } },
         ), "VeilAndroid")
 
         // Android 15+ draws edge to edge: keep the interface clear of the status and navigation bars.

@@ -150,6 +150,7 @@ class Bridge(
 
     private suspend fun connect(server: String): String {
         // Visible to the UI poll before the service thread runs, and clears a stale error from last time.
+        val was = Vpn.running()
         Vpn.begin(server)
         try {
             if (Vpn.chosenProtocol(ctx) == "ikev2") {
@@ -166,7 +167,7 @@ class Bridge(
             prefs.edit().putString("last_server", server).apply()
             VeilService.connect(ctx, server)
         } catch (e: Exception) {
-            if (Vpn.state == "connecting") Vpn.markOff()
+            if (was != null) Vpn.restore(was) else Vpn.markOff()
             throw e
         }
         // The service keeps going after this. A failure that already tore the tunnel down is reported now,
