@@ -67,12 +67,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
         let text = String(data: messageData, encoding: .utf8) ?? ""
-        if text == TunnelMessage.setEarn {
-            config.earn = !config.earn
-        } else if text.hasPrefix(TunnelMessage.setEarn + ":") {
-            config.earn = text.hasSuffix("1")
+        // `config` is read and written on `queue` only (heartbeat and lease renewal use it there too).
+        let snapshot = queue.sync { () -> TunnelSnapshot in
+            if text == TunnelMessage.setEarn {
+                config.earn = !config.earn
+            } else if text.hasPrefix(TunnelMessage.setEarn + ":") {
+                config.earn = text.hasSuffix("1")
+            }
+            return machine.snapshot
         }
-        let snapshot = queue.sync { machine.snapshot }
         completionHandler?(try? JSONEncoder().encode(snapshot))
     }
 
@@ -114,32 +117,50 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
+    /// Runs on `queue` (timer and wake). The network call runs in a Task; every read and write of
+    /// `config` and `machine` goes back through `queue`.
     private func renewLease() {
-        guard let base = config.controlURL, let token = config.token, let server = config.server, let publicKey = config.publicKey else { return }
+        let config = self.config
+        guard let base = config.controlURL, let token = config.token, let server = config.server,
+              let publicKey = config.publicKey, let privateKey = config.privateKey else { return }
         let client = ControlClient(baseURL: base, transport: URLSessionTransport(), device: config.device, token: token)
         Task { [weak self] in
-            guard let self else { return }
             do {
-                let result = try await client.connect(server: server, mode: "wireguard", publicKey: publicKey, tor: self.config.tor, block: self.config.block, manual: false)
-                guard let remote = result.wireguard, let privateKey = self.config.privateKey else { return }
+                let result = try await client.connect(server: server, mode: "wireguard", publicKey: publicKey, tor: config.tor, block: config.block, manual: false)
+                guard let remote = result.wireguard else { return }
                 let parsed = try WireGuardConfig.fromControl(
                     privateKey: privateKey, address: remote.address, dns: remote.dns,
                     peerPublicKey: remote.peerPublicKey, endpoint: remote.endpoint,
                     allowedIPs: remote.allowedIPs, keepalive: remote.keepalive
                 )
-                let currentAddress = self.config.address
-                if currentAddress != remote.address, let tunnel = try? Self.tunnelConfiguration(parsed) {
-                    self.liveAdapter?.stop { _ in
-                        self.liveAdapter?.start(tunnelConfiguration: tunnel) { _ in }
-                    }
-                    self.config.address = remote.address
-                    self.config.wgQuick = parsed.render()
-                }
-                self.queue.async {
-                    self.machine.beginConnect(server: server, region: result.server.region, proto: "wireguard", tor: result.tor, reconnect: true)
-                }
+                self?.queue.async { self?.applyRenewal(parsed, address: remote.address, server: server, region: result.server.region, tor: result.tor) }
             } catch {
-                self.queue.async { self.machine.fail("network_unreachable", reconnect: true) }
+                self?.queue.async { self?.machine.fail("network_unreachable", reconnect: true) }
+            }
+        }
+    }
+
+    /// On `queue`. A new address is swapped into the running adapter in place; if that fails the
+    /// tunnel is reported as failed instead of staying "on" with nothing behind it.
+    private func applyRenewal(_ parsed: WireGuardConfig, address: String, server: String, region: String, tor: Bool) {
+        guard config.address != address else {
+            machine.beginConnect(server: server, region: region, proto: "wireguard", tor: tor, reconnect: true)
+            return
+        }
+        guard let adapter = liveAdapter, let tunnel = try? Self.tunnelConfiguration(parsed) else {
+            machine.fail("start", reconnect: true)
+            return
+        }
+        adapter.update(tunnelConfiguration: tunnel) { [weak self] error in
+            guard let self else { return }
+            self.queue.async {
+                if error != nil {
+                    self.machine.fail("start", reconnect: true)
+                    return
+                }
+                self.config.address = address
+                self.config.wgQuick = parsed.render()
+                self.machine.beginConnect(server: server, region: region, proto: "wireguard", tor: tor, reconnect: true)
             }
         }
     }
