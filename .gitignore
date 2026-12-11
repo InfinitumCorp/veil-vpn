@@ -20,6 +20,9 @@ android/local.properties
 # Build output and tool state
 node_modules/
 dist/
+# The vendored library's build output is imported from source (control/atrest.js, node/node.js),
+# so it has to be committed; the plain `dist/` rule above would drop it.
+!third_party/inf512-v1/dist/
 .cloudflare/
 .wrangler/
 android/build/
@@ -39,3 +42,10 @@ xcuserdata/
 # Opt-in v2fly geo datasets (scripts/fetch-geo-dat.mjs). Large binaries, not committed.
 data/geo/*.dat
 data/geo/*.tmp
+script/__pycache__/
+
+# Local verification state (script/local-control.mjs)
+.verify*
+
+# Scratch module loaders used to run tests without an install
+.tmp-loader/

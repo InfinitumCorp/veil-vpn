@@ -150,6 +150,7 @@ class Bridge(
 
     private suspend fun connect(server: String): String {
         // Visible to the UI poll before the service thread runs, and clears a stale error from last time.
+        val was = Vpn.running()
         Vpn.begin(server)
         try {
             if (Vpn.chosenProtocol(ctx) == "ikev2") {
@@ -161,10 +162,12 @@ class Bridge(
                 val consent = Ikev2.provision(ctx, r.getJSONObject("ikev2"))
                 if (consent != null && !askVpnPermission(consent)) throw ApiError("vpn_permission_denied")
             } else if (!askVpnPermission(null)) throw ApiError("vpn_permission_denied")
+            // Cancel was tapped while we were waiting for the server or for permission.
+            if (Vpn.state == "off") return Vpn.snapshot().toString()
             prefs.edit().putString("last_server", server).apply()
             VeilService.connect(ctx, server)
         } catch (e: Exception) {
-            if (Vpn.state == "connecting") Vpn.markOff()
+            if (was != null) Vpn.restore(was) else Vpn.markOff()
             throw e
         }
         // The service keeps going after this. A failure that already tore the tunnel down is reported now,
@@ -172,7 +175,9 @@ class Bridge(
         withTimeoutOrNull(15_000) {
             while (Vpn.state == "connecting" || (Vpn.state == "off" && Vpn.lastError == null)) delay(250)
         }
-        if (Vpn.state == "off" && Vpn.lastError != null) throw ApiError(Vpn.lastError!!)
+        // Read lastError once: the service thread can clear it between a check and a second read.
+        val failed = Vpn.lastError
+        if (Vpn.state == "off" && failed != null) throw ApiError(failed)
         return Vpn.snapshot().toString()
     }
 }

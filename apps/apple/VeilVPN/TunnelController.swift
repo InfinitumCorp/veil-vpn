@@ -9,7 +9,10 @@ final class TunnelController {
     static let tunnelBundle = "com.infinitum.veilvpn.tunnel"
 
     func connectWireGuard(_ config: WireGuardConfig, server: String, region: String, token: String?, controlURL: URL, settings: VeilSettings, device: DeviceIdentity) async throws {
-        try await stopIKEv2()
+        try await stopIKEv2(wait: true)
+        // startVPNTunnel on a tunnel that is still up (server switch, import) keeps the old one running
+        // with its old configuration, so take it down first.
+        await stopTunnel(wait: true)
         let manager = try await tunnelManager()
         let proto = NETunnelProviderProtocol()
         proto.providerBundleIdentifier = Self.tunnelBundle
@@ -43,7 +46,7 @@ final class TunnelController {
     }
 
     func connectIKEv2(_ login: IKEv2Login, settings: VeilSettings) async throws {
-        try await stopTunnel()
+        await stopTunnel(wait: true)
         guard let password = KeychainStore.passwordReference(login.password, account: "ikev2") else {
             throw VeilAPIError("vpn_permission_denied")
         }
@@ -76,6 +79,8 @@ final class TunnelController {
         try? await stopIKEv2()
     }
 
+    /// Only a profile in use (up, or waiting on demand) gets the new rules. Turning on-demand on
+    /// for an idle one would connect a VPN the user has switched off.
     func applyOnDemand(_ settings: VeilSettings) async {
         let policy = OnDemandPolicy(connectOnLaunch: settings.auto, killSwitch: settings.kill)
         if let managers = try? await tunnelManagers() {
@@ -85,7 +90,7 @@ final class TunnelController {
                     proto.enforceRoutes = OnDemandPlanner.enforceRoutes(policy)
                     manager.protocolConfiguration = proto
                 }
-                apply(policy, to: manager)
+                if Self.isActive(manager.connection.status) || manager.isOnDemandEnabled { apply(policy, to: manager) }
                 try? await save(manager)
             }
         }
@@ -96,12 +101,27 @@ final class TunnelController {
                 proto.enforceRoutes = OnDemandPlanner.enforceRoutes(policy)
                 ike.protocolConfiguration = proto
             }
-            apply(policy, to: ike)
+            if Self.isActive(ike.connection.status) || ike.isOnDemandEnabled { apply(policy, to: ike) }
             try? await save(ike)
         }
     }
 
     func snapshot(previous: TunnelSnapshot) async -> TunnelSnapshot {
+        // IKEv2 has no extension to ask, and an old WireGuard profile must not answer for it.
+        let ike = NEVPNManager.shared()
+        _ = try? await load(ike)
+        let ikeStatus = ike.connection.status
+        if Self.isActive(ikeStatus) {
+            var next = previous
+            next.proto = "ikev2"
+            if ikeStatus == .connected {
+                next.state = .on
+                if next.since == 0 { next.since = TunnelStateMachine.millis(Date()) }
+            } else {
+                next.state = .connecting
+            }
+            return next
+        }
         if let session = await providerSession(), let data = await message(session, TunnelMessage.stats),
            let decoded = try? JSONDecoder().decode(TunnelSnapshot.self, from: data) {
             return decoded
@@ -123,6 +143,10 @@ final class TunnelController {
     private func currentStatus() async -> NEVPNStatus {
         if let session = await providerSession() { return session.status }
         return NEVPNManager.shared().connection.status
+    }
+
+    private static func isActive(_ status: NEVPNStatus) -> Bool {
+        status != .disconnected && status != .invalid
     }
 
     private static func map(_ status: NEVPNStatus, previous: TunnelSnapshot) -> TunnelSnapshot {
@@ -168,18 +192,42 @@ final class TunnelController {
         }
     }
 
-    private func stopTunnel() async {
+    /// [wait]: before a start, wait for the tunnel to be fully down (Disconnect does not wait).
+    private func stopTunnel(wait: Bool = false) async {
         let managers = (try? await tunnelManagers()) ?? []
-        for manager in managers where manager.connection.status != .disconnected && manager.connection.status != .invalid {
-            manager.connection.stopVPNTunnel()
+        for manager in managers {
+            // On-demand first, or the system starts the tunnel again as soon as it stops.
+            if manager.isOnDemandEnabled {
+                manager.isOnDemandEnabled = false
+                try? await save(manager)
+            }
+            if Self.isActive(manager.connection.status) {
+                manager.connection.stopVPNTunnel()
+                if wait { await Self.waitDown(manager.connection) }
+            }
         }
     }
 
-    private func stopIKEv2() async throws {
+    private func stopIKEv2(wait: Bool = false) async throws {
         let manager = NEVPNManager.shared()
         _ = try? await load(manager)
-        if manager.connection.status != .disconnected && manager.connection.status != .invalid {
+        if manager.isOnDemandEnabled {
+            manager.isOnDemandEnabled = false
+            try? await save(manager)
+        }
+        if Self.isActive(manager.connection.status) {
             manager.connection.stopVPNTunnel()
+            if wait { await Self.waitDown(manager.connection) }
+        }
+    }
+
+    /// Waits (up to 5 s) for a stopped connection to finish disconnecting, so a following start is
+    /// not sent to a tunnel that is still going down.
+    private static func waitDown(_ connection: NEVPNConnection) async {
+        var tries = 0
+        while isActive(connection.status) && tries < 50 {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            tries += 1
         }
     }
 

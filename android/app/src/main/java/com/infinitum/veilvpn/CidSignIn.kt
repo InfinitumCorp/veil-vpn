@@ -57,7 +57,10 @@ object CidSignIn {
     }
 
     /** True when [uri] is a sign-in coming back to this app. */
-    fun isReturn(uri: Uri?): Boolean = uri != null && uri.getQueryParameter("code") != null && (
+    // isHierarchical first: any app can send this exported activity "mailto:x", and reading a query
+    // parameter from such a URI throws, which would take the app and its tunnel down.
+    fun isReturn(uri: Uri?): Boolean = uri != null && uri.isHierarchical &&
+        (uri.getQueryParameter("code") != null || uri.getQueryParameter("error") != null) && (
         (uri.scheme == BuildConfig.CID_SCHEME && uri.host == "cid") ||
             (uri.scheme == "https" && uri.host == Uri.parse(BuildConfig.CID_RETURN).host && uri.path?.startsWith("/app-signin") == true))
 
@@ -67,9 +70,15 @@ object CidSignIn {
         val verifier = p.getString("cid_verifier", null)
         val state = p.getString("cid_state", null)
         val fresh = System.currentTimeMillis() - p.getLong("cid_at", 0) < 30 * 60_000
+        // Any app can hand this exported activity a "code" link. One whose state does not match a
+        // pending, fresh sign-in is not ours: drop it and keep the pending sign-in, so a stray or
+        // hostile link can neither cancel the person's real sign-in nor show them an error.
+        if (verifier != null && state != null && fresh && uri.getQueryParameter("state") != state) return
         p.edit().remove("cid_verifier").remove("cid_state").remove("cid_at").apply()
         try {
-            if (verifier == null || state == null || !fresh || uri.getQueryParameter("state") != state) throw ApiError("cid_mismatch")
+            if (verifier == null || state == null || !fresh) throw ApiError("cid_mismatch")
+            // Cumulus ID sends ?error= and no code when the person cancels or it refuses the sign-in.
+            if (uri.getQueryParameter("code") == null) throw ApiError("cid_failed")
             val tok = post("$issuer/api/id/token", JSONObject()
                 .put("code", uri.getQueryParameter("code")).put("code_verifier", verifier)
                 .put("client_id", CLIENT).put("redirect_uri", BuildConfig.CID_RETURN))
@@ -87,7 +96,8 @@ object CidSignIn {
     }
 
     fun signOut(ctx: Context) {
-        prefs(ctx).edit().remove("session").remove("cid_profile").apply()
+        // The ad pass belongs to this session, so it goes too.
+        prefs(ctx).edit().remove("session").remove("cid_profile").remove("pass").remove("pass_exp").apply()
     }
 
     private fun post(url: String, body: JSONObject): JSONObject {

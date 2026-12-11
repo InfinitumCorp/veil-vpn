@@ -189,8 +189,10 @@ export function parseIp(ip) {
   if (!net.isIPv6(s)) return null;
   const v6 = ipv6Bytes(s);
   if (!v6) return null;
-  const mapped = s.startsWith('::ffff:') && net.isIPv4(s.slice(7));
-  return { v4: mapped ? ipv4Bytes(s.slice(7)) : null, v6 };
+  // IPv4-mapped (::ffff:a.b.c.d) reaches that IPv4 host however it is written (::ffff:102:304,
+  // 0:0:0:0:0:ffff:1.2.3.4), so judge it by its bytes, not its spelling.
+  const mapped = v6.subarray(0, 10).every((x) => x === 0) && v6[10] === 0xff && v6[11] === 0xff;
+  return { v4: mapped ? Buffer.from(v6.subarray(12)) : null, v6 };
 }
 
 export function ipInCidr(ipBytes, cidr) {

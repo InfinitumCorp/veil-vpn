@@ -308,6 +308,16 @@ final class ControlAndCumulusTests: XCTestCase {
         }
     }
 
+    // Any app or page can open the return URL; a repeated key must not crash the app.
+    func testCumulusParseSurvivesRepeatedKeys() {
+        let query = URL(string: "veilvpn://cumulus-id?code=a&code=b&state=s&state=t")!
+        guard case .code(let code, let state) = CumulusID.parse(url: query) else { return XCTFail("code") }
+        XCTAssertEqual(code, "a")
+        XCTAssertEqual(state, "s")
+        let fragment = URL(string: "veilvpn://cumulus-id#cid_error=x&cid_error=y")!
+        XCTAssertEqual(CumulusID.parse(url: fragment), .failure("x"))
+    }
+
     func testDeviceModesStayHiddenUntilSwitchesAreOn() {
         XCTAssertEqual(ManualSetup.deviceModes(vless: false, shadowsocks: false, webSocket: true).count, 3)
         XCTAssertEqual(DeviceIdentity.integrityList(simulator: true, debuggable: true), "emulator,debuggable")

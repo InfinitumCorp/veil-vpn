@@ -21,7 +21,7 @@ writeFileSync(process.env.NODES_FILE, JSON.stringify([{ id: 'dev', city: 'Test',
 const B = 'http://127.0.0.1:18798';
 const PEOPLE = { 'payer-token-0123456789abcdef': 'cid_payer', 'payer-phone-0123456789abcdef': 'cid_payer', 'free-token-0123456789abcdef0': 'cid_free', 'broke-hub-0123456789abcdef01': 'cid_broke' };
 const renews = new Date(Date.now() + 20 * 86_400_000).toISOString().slice(0, 10);
-let paying = true;
+let paying = true, hubDown = false;
 let hub, control, db;
 const j = async (p, { method = 'GET', body, token, device = 'premium-test-device-01' } = {}) => {
   const r = await fetch(B + p, { method, headers: { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }), 'x-veil-device': device, 'x-veil-platform': 'test' }, body: body && JSON.stringify(body) });
@@ -37,7 +37,7 @@ before(async () => {
     if (!cid) return send(401, { error: 'Not signed in' });
     if (req.url === '/api/id/userinfo') return send(200, { cid });
     if (req.url === '/api/billing/me') {
-      if (cid === 'cid_broke') return send(503, { error: 'down' });
+      if (cid === 'cid_broke' || hubDown) return send(503, { error: 'down' });
       const products = cid === 'cid_payer' && paying ? [{ product: 'veil', plan: 'veil_premium', status: 'active', renews }] : [{ product: 'veil', plan: 'veil_premium', status: 'canceled', renews }];
       return send(200, { cid, plans: {}, features: [], creditsCents: 0, products });
     }
@@ -71,6 +71,16 @@ test('a billing outage never blocks sign-in; it just shows ads', async () => {
   const s = await j('/v1/session', { method: 'POST', device: 'premium-test-device-03', body: { cid_token: 'broke-hub-0123456789abcdef01' } });
   assert.equal(s.status, 200);
   assert.equal(s.body.premium, false);
+});
+
+test('a billing outage does not take Premium away from someone who has it', async () => {
+  const first = await j('/v1/session', { method: 'POST', device: 'premium-test-device-05', body: { cid_token: 'payer-token-0123456789abcdef' } });
+  assert.equal(first.body.premium, true);
+  hubDown = true;
+  const phone = await j('/v1/session', { method: 'POST', device: 'premium-test-device-06', body: { cid_token: 'payer-phone-0123456789abcdef' } });
+  hubDown = false;
+  assert.equal(phone.body.premium, true);
+  assert.equal((await j('/v1/me', { token: first.body.token, device: 'premium-test-device-05' })).body.premium, true);
 });
 
 test('cancelling and signing in again turns Premium off on every device', async () => {

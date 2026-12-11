@@ -16,7 +16,8 @@ export function loadBlocklist(paths) {
       if (!line) continue;
       const parts = line.split(/\s+/);
       const d = parts.length > 1 ? parts[1] : parts[0];
-      if (/^[a-z0-9.-]+\.[a-z]{2,}$/.test(d) && d !== 'localhost') set.add(d);
+      // The last label is letters, or punycode (xn--p1ai is .рф). Never digits, so addresses are skipped.
+      if (/^[a-z0-9_.-]+\.(?:[a-z]{2,}|xn--[a-z0-9-]+)$/.test(d) && d !== 'localhost') set.add(d);
     }
   }
   return set;
@@ -82,30 +83,40 @@ export function startDnsFilter({ listen, upstream, list, counter, allows, geoMat
   const [uh, up] = [upstream.slice(0, upstream.lastIndexOf(':')), Number(upstream.slice(upstream.lastIndexOf(':') + 1))];
   const sock = dgram.createSocket('udp4');
   sock.on('message', (msg, rinfo) => {
+    if (!rinfo.port) return;   // send() throws on port 0, and a tunnel client can forge it
     const name = queryName(msg);
     if (name && !allows(rinfo.address) && blockedName(name, rinfo.address)) {
       counter.add(rinfo.address);
       return sock.send(nxdomain(msg), rinfo.port, rinfo.address);
     }
     const fwd = dgram.createSocket('udp4');
-    const t = setTimeout(() => fwd.close(), 4000);
-    fwd.on('message', (reply) => { clearTimeout(t); sock.send(reply, rinfo.port, rinfo.address); fwd.close(); });
-    fwd.on('error', () => { clearTimeout(t); fwd.close(); });
+    let open = true;
+    const done = () => { if (open) { open = false; clearTimeout(t); fwd.close(); } };  // close() twice throws
+    const t = setTimeout(done, 4000);
+    fwd.on('message', (reply) => { if (open) { done(); sock.send(reply, rinfo.port, rinfo.address); } });
+    fwd.on('error', done);
     fwd.send(msg, up, uh);
   });
   // DNS over TCP (used for large answers): same rules, messages carry a 2-byte length prefix.
+  // Each message opens its own upstream connection, so a client gets at most TCP_INFLIGHT at once
+  // and messages too short to be DNS (a run of zero-length frames) open none.
+  const TCP_INFLIGHT = 16;
   const tcp = net.createServer((c) => {
     let buf = Buffer.alloc(0);
+    let inflight = 0;
     c.setTimeout(10_000, () => c.destroy());
     c.on('error', () => {});
     c.on('data', (d) => {
       buf = Buffer.concat([buf, d]);
       while (buf.length >= 2 && buf.length >= 2 + buf.readUInt16BE(0)) {
         const msg = buf.subarray(2, 2 + buf.readUInt16BE(0)); buf = buf.subarray(2 + msg.length);
+        if (msg.length < 12) continue;
+        if (inflight >= TCP_INFLIGHT) { c.destroy(); return; }
         const name = queryName(msg);
-        const ip = c.remoteAddress.replace(/^::ffff:/, '');
+        const ip = String(c.remoteAddress || '').replace(/^::ffff:/, '');
         if (name && !allows(ip) && blockedName(name, ip)) { counter.add(ip); c.write(framed(nxdomain(msg))); continue; }
         const up = net.connect(uport, uh, () => up.write(framed(msg)));
+        inflight++; up.once('close', () => { inflight--; });
         let ub = Buffer.alloc(0);
         up.setTimeout(4000, () => up.destroy());
         up.on('error', () => {});
@@ -121,6 +132,8 @@ export function startDnsFilter({ listen, upstream, list, counter, allows, geoMat
   const udpReady = new Promise((resolve, reject) => { sock.once('error', reject); sock.bind(lp, lh, resolve); });
   const tcpReady = new Promise((resolve, reject) => { tcp.once('error', reject); tcp.listen(lp, lh, resolve); });
   return Promise.all([udpReady, tcpReady]).then(() => {
+    // A socket error with no listener stops the whole node, and the one above is used up by the bind.
+    for (const s of [sock, tcp]) s.removeAllListeners('error').on('error', (e) => console.error(`dns filter: ${e.message}`));
     console.log(`dns filter on ${listen} -> ${upstream}`);
     return { close: () => { sock.close(); tcp.close(); } };
   });

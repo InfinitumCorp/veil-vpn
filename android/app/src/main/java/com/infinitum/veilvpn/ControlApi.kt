@@ -36,6 +36,9 @@ class ControlApi(context: Context) {
             return code to (if (text.isBlank()) JSONObject() else JSONObject(text))
         } catch (e: java.io.IOException) {
             throw ApiError("network_unreachable")
+        } catch (e: org.json.JSONException) {
+            // Not our server's answer: a gateway's error page, or a Wi-Fi sign-in page in the way.
+            throw ApiError("network_unreachable")
         } finally {
             c.disconnect()
         }
@@ -80,6 +83,8 @@ class ControlApi(context: Context) {
             if (!retried) return call(method, path, body, true)
             throw ApiError("sign_in_required")
         }
+        // The server refuses the stored pass: forget it, so the app offers the ad again.
+        if (j.optString("error") == "pass_required") prefs.edit().remove("pass").remove("pass_exp").apply()
         if (code !in 200..299) throw ApiError(j.optString("error", "http_$code"))
         return j
     }

@@ -71,17 +71,37 @@ test('extension: Sign in / Create a Cumulus ID, then sign out', async () => {
   assert.equal(auth.searchParams.get('code_challenge_method'), 'S256');
   const state = auth.searchParams.get('state');
 
-  // A return with the wrong state is refused.
+  // A return with the wrong state (any page can open that URL) is ignored: no code trade, no error,
+  // the tab is left alone, and the person's pending sign-in survives.
+  const before = calls.length;
   await listeners.tabUpdated(1, { url: `https://infinitumveilvpn.app/app-signin/?to=ext&code=x&state=wrong` });
   await new Promise((r) => setTimeout(r, 10));
-  assert.equal((await handlers.account()).error, 'cid_mismatch');
+  assert.equal((await handlers.account()).error, undefined);
+  assert.equal(calls.length, before); assert.equal(closed.length, 0);
+  assert.equal(areas.local.get('cidPending').state, state);
+
+  // The person cancels at Cumulus ID: it sends them back with ?error= and no code. The pending
+  // sign-in ends, the tab closes, nothing is traded, and the popup gets an error to show once.
+  await listeners.tabUpdated(1, { url: `https://infinitumveilvpn.app/app-signin/?to=ext&error=access_denied&state=${state}` });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(calls.length, before); assert.ok(closed.includes(1));
+  assert.equal(areas.local.has('cidPending'), false);
+  assert.equal((await handlers.account()).error, 'cid_failed');
+  assert.equal((await handlers.account()).error, undefined);
+
+  // An ad pass earned without signing in belongs to that anonymous session.
+  areas.local.set('pass', { pass: 'anon-pass', exp: Date.now() + 3_600_000 });
 
   // "Sign in with Cumulus ID", and the return page with the right state.
   await handlers.signIn({});
   const s2 = new URL(tabs[1]).searchParams.get('state');
   assert.notEqual(s2, state); assert.equal(new URL(tabs[1]).searchParams.has('prompt'), false);
-  await listeners.tabUpdated(2, { url: `https://infinitumveilvpn.app/app-signin/?to=ext&code=one-time-code&state=${s2}` });
+  // Reported twice before the first trade finishes (redirect, reload): the code is traded once,
+  // and no error is left over the sign-in that worked.
+  const ret = `https://infinitumveilvpn.app/app-signin/?to=ext&code=one-time-code&state=${s2}`;
+  listeners.tabUpdated(2, { url: ret }); listeners.tabUpdated(2, { url: ret });
   await new Promise((r) => setTimeout(r, 10));
+  assert.equal(calls.filter((c) => c === 'POST https://ru-mirror.test/api/id/token').length, 1);
   const acct = await handlers.account();
   assert.equal(acct.signedIn, true); assert.equal(acct.profile.email, 'alice@cumuluscloud.app');
   assert.ok(closed.includes(2));
@@ -89,6 +109,7 @@ test('extension: Sign in / Create a Cumulus ID, then sign out', async () => {
   for (const k of ['session', 'cid']) assert.match(areas.local.get(k), /^SU5GN/, `${k} sealed`);
   assert.ok(!JSON.stringify([...areas.local]).includes('alice@cumuluscloud.app'));
   assert.deepEqual(await handlers.me(), { ok: 1 });
+  assert.equal(areas.local.has('pass'), false);   // the new session needs its own
 
   await handlers.signOut();
   assert.equal((await handlers.account()).signedIn, false);

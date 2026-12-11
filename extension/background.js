@@ -57,6 +57,9 @@ async function api(path, { method = 'GET', body } = {}, retried = false) {
     throw new Error('sign_in_required');
   }
   const j = await r.json().catch(() => ({}));
+  // The server refuses the stored pass (another session's, or expired by its clock): forget it,
+  // so the ad gate is offered again instead of the app believing it is still unlocked.
+  if (j.error === 'pass_required') await S.local.remove('pass');
   if (!r.ok) throw new Error(j.error || `http_${r.status}`);
   return j;
 }
@@ -81,13 +84,27 @@ async function signIn({ create = false } = {}) {
   await set('local', 'cidTab', tab.id);
   return { opened: true };
 }
+// The return URL can be reported twice (redirect, reload) before the first trade is done; both
+// would read the same pending sign-in, and the second trade of the one-time code fails and shows an
+// error over a sign-in that worked. One trade per state at a time.
+const finishing = new Set();
 async function finishSignIn(url, tabId) {
-  const pending = await get('local', 'cidPending');
   const q = new URL(url).searchParams;
+  const st = q.get('state');
+  if (finishing.has(st)) return;
+  finishing.add(st);
+  try { await finishOnce(q, tabId); } finally { finishing.delete(st); }
+}
+async function finishOnce(q, tabId) {
+  const pending = await get('local', 'cidPending');
   if (!pending || Date.now() - pending.at > 30 * 60_000) return;
+  // Any page can send a tab to the return URL with a code. One that does not carry this sign-in's
+  // state is not ours: leave it, and keep the pending sign-in so it cannot be cancelled that way.
+  if (q.get('state') !== pending.state) return;
   await S.local.remove('cidPending');
   try {
-    if (q.get('state') !== pending.state) throw new Error('cid_mismatch');
+    // Cumulus ID sends the person back with ?error= (and no code) when they cancel or it refuses.
+    if (!q.get('code')) throw new Error('cid_failed');
     let tok;
     try {
       const r = await fetch(new URL('/api/id/token', CID_ISSUER), {
@@ -102,6 +119,7 @@ async function finishSignIn(url, tabId) {
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.token) throw new Error(j.error || 'cid_failed');
+    await S.local.remove('pass');   // earned on the session this one replaces
     await set('local', 'session', j.token);
     await set('local', 'cid', { profile: { username: tok.profile?.username || null, email: tok.profile?.email || null }, token: tok.access_token });
   } catch (e) {
@@ -118,7 +136,8 @@ async function currentPass() {
 }
 async function signOut() {
   const c = await get('session', 'conn');
-  if (c && c.state !== 'off') await disconnect();
+  // Wait for the server to hear it while this session still exists.
+  if (c && c.state !== 'off') await (await disconnect()).told;
   const cid = await get('local', 'cid');
   await forgetSignIn();
   // Ends the Cumulus ID session this extension started (best effort; the device is signed out either way).
@@ -126,7 +145,7 @@ async function signOut() {
   return { signedIn: false };
 }
 chrome.tabs.onUpdated.addListener((tabId, info) => {
-  if (info.url && info.url.startsWith(CID_RETURN.split('?')[0]) && new URL(info.url).searchParams.has('code')) finishSignIn(info.url, tabId);
+  if (info.url && info.url.startsWith(CID_RETURN.split('?')[0]) && ['code', 'error'].some((k) => new URL(info.url).searchParams.has(k))) finishSignIn(info.url, tabId);
 });
 
 // ---------- proxy control ----------
@@ -164,15 +183,28 @@ async function probe() {
   } catch { return false; }
 }
 
+// Counts the person's own connect / disconnect clicks, so a connect or reconnect that was already
+// on its way when they clicked (Cancel, say) does not undo what they asked for.
+let clicks = 0;
 async function connect(server, { reconnect = false } = {}) {
+  if (!reconnect) clicks++;
+  const asked = clicks;
+  const overtaken = async () => {
+    if (asked === clicks) return false;
+    if ((await get('session', 'conn'))?.state === 'off') { await clearProxy(); await S.session.remove('creds'); }
+    return true;
+  };
   const prev = await get('session', 'conn');
   if (!reconnect) await set('session', 'conn', { state: 'connecting', server, since: 0 });
   try {
     const st = await settings();
     const r = await api('/v1/connect', { method: 'POST', body: { server, mode: 'proxy', tor: st.tor === true, block: st.block !== false, ...(st.geo === true && { geo: true }), pass: (await currentPass())?.pass } });
+    if (await overtaken()) return get('session', 'conn');
     await set('session', 'creds', { username: r.proxy.username, password: r.proxy.password });
     await applyProxy(r.proxy);
-    if (!(await probe())) throw new Error('node_unreachable');
+    const reached = await probe();
+    if (await overtaken()) return get('session', 'conn');
+    if (!reached) throw new Error('node_unreachable');
     const since = reconnect && prev?.since ? prev.since : Date.now();
     const conn = { state: 'on', server, since, exp: r.exp, region: r.server.region, tor: !!r.tor };
     await set('session', 'conn', conn);
@@ -183,20 +215,22 @@ async function connect(server, { reconnect = false } = {}) {
     return conn;
   } catch (e) {
     if (reconnect) throw e;              // caller keeps the error state and kill switch
+    if (await overtaken()) return get('session', 'conn');
     await clearProxy(); await S.session.remove('creds');
     await set('session', 'conn', { state: 'off', server, since: 0 });
     throw e;
   }
 }
 async function disconnect() {
+  clicks++;
   chrome.alarms.clear('refresh'); chrome.alarms.clear('heartbeat');
   await clearProxy();
   await S.session.remove('creds');
   const c = (await get('session', 'conn')) || {};
   await set('session', 'conn', { state: 'off', server: c.server, since: 0 });
-  api('/v1/disconnect', { method: 'POST' }).catch(() => {});
+  const told = api('/v1/disconnect', { method: 'POST' }).catch(() => {});
   badge(false);
-  return get('session', 'conn');
+  return { ...(await get('session', 'conn')), told };
 }
 function badge(on) {
   chrome.action.setBadgeText({ text: on ? 'ON' : '' });
@@ -225,18 +259,23 @@ let healing = false;
 async function heal(server) {
   if (healing) return;
   healing = true;
-  const c = await get('session', 'conn');
-  await set('session', 'conn', { ...c, state: 'error' });
-  const kill = (await settings()).kill;
-  if (!kill) await clearProxy();
-  for (let wait = 3000; ; wait = Math.min(wait * 2, 60_000)) {
-    await new Promise((r) => setTimeout(r, wait));
-    const now = await get('session', 'conn');
-    if (!now || now.state !== 'error') break;            // user disconnected meanwhile
-    try { await connect(server, { reconnect: true }); break; }
-    catch { if (!kill) await clearProxy(); }               // stay in error; kill switch keeps blocking
-  }
-  healing = false;
+  // Always let go of the flag: if anything here throws, a stuck flag would turn every later heal()
+  // into a no-op, and the kill switch would block traffic with nothing left trying to reconnect.
+  try {
+    const c = await get('session', 'conn');
+    // Only a connection that is still wanted: a late failure must not revive one the person ended.
+    if ((c?.state !== 'on' && c?.state !== 'error') || c.server !== server) return;
+    await set('session', 'conn', { ...c, state: 'error' });
+    const kill = (await settings()).kill;
+    if (!kill) await clearProxy();
+    for (let wait = 3000; ; wait = Math.min(wait * 2, 60_000)) {
+      await new Promise((r) => setTimeout(r, wait));
+      const now = await get('session', 'conn');
+      if (!now || now.state !== 'error') break;            // user disconnected meanwhile
+      try { await connect(server, { reconnect: true }); break; }
+      catch { if (!kill) await clearProxy(); }               // stay in error; kill switch keeps blocking
+    }
+  } finally { healing = false; }
 }
 const onProxyDown = async () => {
   const c = await get('session', 'conn');
@@ -249,6 +288,9 @@ if (FIREFOX) {
 
 chrome.alarms.onAlarm.addListener(async (a) => {
   const c = await get('session', 'conn');
+  // heal()'s retry loop dies when the browser stops this idle worker, with the kill switch still
+  // blocking. The heartbeat alarm survives that, and starts the loop again.
+  if (c?.state === 'error' && a.name === 'heartbeat') return heal(c.server);
   if (!c || c.state !== 'on') return;
   if (a.name === 'refresh') connect(c.server, { reconnect: true }).catch(() => heal(c.server));
   if (a.name === 'heartbeat') {
@@ -281,7 +323,7 @@ export const handlers = {   // exported for tests; the popup reaches these by me
   state: async () => (await get('session', 'conn')) || { state: 'off', server: await get('local', 'lastServer'), since: 0 },
   servers: async () => (await api('/v1/servers')).servers,
   connect: (m) => connect(String(m.server)),
-  disconnect: () => disconnect(),
+  disconnect: async () => { const { told, ...conn } = await disconnect(); return conn; },
   me: () => api('/v1/me'),
   pool: () => api('/v1/pool'),
   revenue: () => api('/v1/revenue'),

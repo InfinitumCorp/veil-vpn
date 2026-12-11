@@ -122,6 +122,26 @@ object Vpn {
         lastError = null
     }
 
+    /** A tunnel that was already running when a new connect was asked for. */
+    class Running(val server: String, val state: String, val since: Long)
+
+    @Synchronized
+    fun running(): Running? = server?.takeIf { state != "off" }?.let { Running(it, state, since) }
+
+    /**
+     * Switching server or protocol failed before the service took over, so [was] is still carrying
+     * traffic. Reporting "off" here would show the VPN as down while it is up, and stop its renewals.
+     */
+    @Synchronized
+    fun restore(was: Running) {
+        if (state == "off") return   // the user disconnected meanwhile
+        server = was.server
+        state = was.state
+        since = was.since
+        awaitingSince = if (was.state == "connecting") System.currentTimeMillis() else 0L
+        lastError = null
+    }
+
     /** WireGuard got a handshake but its data is not coming back: the network is dropping it. */
     fun stalled(): Boolean {
         if (protocol != "wireguard" || state != "on" || onRx < 0 || since == 0L) return false
@@ -132,6 +152,7 @@ object Vpn {
     /** Switches this connection from WireGuard to Xray, and remembers the choice for a day once it connects. */
     @Synchronized
     fun fallBack(ctx: Context) {
+        if (state == "off") throw ApiError("not_connected")
         val serverId = server ?: throw ApiError("no_server")
         val prefs = ctx.getSharedPreferences("veil", Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
@@ -206,6 +227,9 @@ object Vpn {
 
     @Synchronized
     fun connect(ctx: Context, serverId: String, reconnect: Boolean = false) {
+        // The user may have disconnected while the caller was waiting on the network (a heartbeat answered
+        // not_connected, say). A renewal must never bring the tunnel back.
+        if (reconnect && state == "off") throw ApiError("not_connected")
         if (!reconnect) { state = "connecting"; since = 0L }
         server = serverId
         lastError = null
@@ -217,7 +241,7 @@ object Vpn {
             val wantGeo = prefs.getBoolean("geo", false)      // geo routing: off unless the user opts in
             if (chosenProtocol(ctx) == "ikev2") return connectIkev2(ctx, serverId, reconnect, wantTor, wantBlock, wantGeo)
             if (protocol == "ikev2") { Ikev2.stop(ctx); protocol = "wireguard" }
-            if (protocol in XRAY_MODES || stealthPreferred(ctx)) return connectXray(ctx, serverId, reconnect, wantTor, wantBlock)
+            if (protocol in XRAY_MODES || stealthPreferred(ctx)) return connectXray(ctx, serverId, reconnect, wantTor, wantBlock, wantGeo)
             val kp = keyPair(ctx)
             val connectBody = JSONObject()
                 .put("server", serverId).put("mode", "wireguard").put("publicKey", kp.publicKey.toBase64()).put("tor", wantTor).put("block", wantBlock)
@@ -276,6 +300,8 @@ object Vpn {
         val switching = protocol != "ikev2"
         if (switching) {
             runCatching { backend(ctx).setState(tunnel, Tunnel.State.DOWN, null) }
+            // Coming off VLESS / the HTTPS proxy: that VpnService (and Xray) would otherwise keep running.
+            if (protocol in XRAY_MODES) XrayVpnService.stop(ctx)
             peerKey = null; assignedIp = null
         }
         protocol = "ikev2"
@@ -291,11 +317,15 @@ object Vpn {
      * The Xray tunnels: VLESS Reality when the node has it, else the node's HTTPS proxy. On a lease renewal the
      * running tunnel keeps its connections; only the proxy's token is swapped in.
      */
-    private fun connectXray(ctx: Context, serverId: String, reconnect: Boolean, wantTor: Boolean, wantBlock: Boolean) {
+    private fun connectXray(ctx: Context, serverId: String, reconnect: Boolean, wantTor: Boolean, wantBlock: Boolean, wantGeo: Boolean) {
         val api = ControlApi(ctx)
-        fun call(mode: String) = api.call("POST", "/v1/connect", JSONObject()
-            .put("server", serverId).put("mode", mode).put("tor", wantTor).put("block", wantBlock))
-        var mode = if (reconnect && protocol == "proxy" && XrayVpnService.isUp()) "proxy" else "vless"
+        fun call(mode: String): JSONObject {
+            val body = JSONObject().put("server", serverId).put("mode", mode).put("tor", wantTor).put("block", wantBlock)
+            if (wantGeo) body.put("geo", true)   // the server applies it to the HTTPS proxy; VLESS ignores it
+            return api.call("POST", "/v1/connect", body)
+        }
+        // Only the HTTPS proxy can go through Tor: the server turns Tor off for VLESS.
+        var mode = if (wantTor || (reconnect && protocol == "proxy" && XrayVpnService.isUp())) "proxy" else "vless"
         val r = try { call(mode) } catch (e: ApiError) {
             // Nodes without VLESS (or with Xray down) say so; their HTTPS proxy is always there.
             if (mode == "vless" && (e.code == "vless_unavailable" || e.code == "server_offline")) { mode = "proxy"; call(mode) } else throw e

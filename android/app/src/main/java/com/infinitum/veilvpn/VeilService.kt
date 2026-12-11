@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -61,10 +62,14 @@ class VeilService : Service() {
             }
             ACTION_DISCONNECT -> {
                 loop?.cancel()
-                scope.launch {
+                loop = scope.launch {
                     Vpn.disconnect(this@VeilService)
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
+                    // The server call above can take a while. If Connect was asked for meanwhile, this
+                    // job is cancelled and the service has to stay up for the new connection.
+                    if (isActive) {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    }
                 }
             }
         }
@@ -73,6 +78,7 @@ class VeilService : Service() {
 
     private suspend fun supervise(server: String) {
         try { Vpn.connect(this, server) } catch (e: Exception) {
+            if (!currentCoroutineContext().isActive) return   // a newer connect or disconnect owns the service
             // Started from an alert's "Protect now" with the app closed: say why it did not work.
             NetworkGuard.failed(this, (e as? ApiError)?.code ?: Vpn.lastError)
             stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); return
@@ -90,14 +96,17 @@ class VeilService : Service() {
             goForeground("Switching to a protocol this network allows…"); lastShown = ""
             val err = runCatching { Vpn.fallBack(this@VeilService) }.exceptionOrNull()
             if (err != null) {
-                if (giveUpOnFailure) giveUp((err as? ApiError)?.code ?: "handshake_timeout")
+                // not_connected: the user disconnected meanwhile, so there is nothing to report.
+                val code = (err as? ApiError)?.code ?: "handshake_timeout"
+                // A newer connect or disconnect cancelled this job: the tunnel is theirs now, leave it.
+                if (giveUpOnFailure && code != "not_connected" && currentCoroutineContext().isActive) giveUp(code)
                 return false
             }
             delay(2_000)
             return true
         }
 
-        while (scope.isActive) {
+        while (currentCoroutineContext().isActive) {
             val now = System.currentTimeMillis()
             val st = Vpn.check(this)
             val label = when (st) {
@@ -122,7 +131,8 @@ class VeilService : Service() {
                     continue
                 }
                 ConnectWatch.Action.FAIL -> {
-                    if (!scope.isActive) return
+                    // `scope` stays active until the service ends; this job's own state says whether it still owns the tunnel.
+                    if (!currentCoroutineContext().isActive) return
                     giveUp("handshake_timeout")
                     return
                 }
@@ -140,8 +150,9 @@ class VeilService : Service() {
 
             // The control server's connection lease lasts 15 minutes; renew it every 10.
             if (now - lastRefresh > 600_000L) {
-                runCatching { Vpn.connect(this, server, reconnect = true) }
-                lastRefresh = now
+                val renewed = runCatching { Vpn.connect(this, server, reconnect = true) }.isSuccess
+                // A failed renewal is tried again in a minute, while the lease still has time to run.
+                lastRefresh = if (renewed) now else now - 540_000L
             }
             if (st == "on" && now - lastBeat >= 60_000L && prefs.getBoolean("earn", true)) {
                 lastBeat = now

@@ -74,13 +74,13 @@ public enum CumulusID {
 
     public static func parse(url: URL) -> Callback {
         let fragment = URLComponents(string: "https://veil.invalid/?" + (url.fragment ?? ""))
-        let frag = Dictionary(uniqueKeysWithValues: (fragment?.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        let frag = Dictionary((fragment?.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { first, _ in first })
         if frag["cid_error"] != nil { return .failure(frag["cid_error"] ?? "cid_error") }
         if let token = frag["cid_token"] {
             return .token(token: token, profile: frag["profile"] ?? "", state: frag["state"] ?? "", expiresIn: Int(frag["expires_in"] ?? "") ?? 3600)
         }
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-        let query = Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })
+        let query = Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { first, _ in first })
         if let code = query["code"], let state = query["state"], !code.isEmpty, !state.isEmpty {
             return .code(code: code, state: state)
         }

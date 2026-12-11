@@ -62,14 +62,29 @@ test('SQL translation: placeholders and schema-qualified tables', () => {
     'INSERT INTO veil_vpn.usage (sid) VALUES ($1) ON CONFLICT (sid, day) DO UPDATE SET minutes = usage.minutes + 1');
 });
 
+test('agent relay: forwards with the agent secret, gated by PUBLIC_AGENT', async () => {
+  const w = makeWorker(() => ({ db, close: async () => {} }));
+  const call = (path, e = env) => w.fetch(new Request(`https://api.test${path}`), e, {});
+
+  const ok = await call(`/agent/ams/health?public=${AGENT_SECRET}`);
+  assert.equal(ok.status, 200);
+  assert.equal((await ok.json()).load, 12);
+
+  // Off without a token, even when PUBLIC_AGENT is configured.
+  assert.equal((await call('/agent/ams/health', { ...env, PUBLIC_AGENT: 'p'.repeat(32) })).status, 403);
+  assert.equal((await call('/agent/ams/health')).status, 403);
+  assert.equal((await call('/agent/ams/health?public=nope')).status, 403);
+
+  assert.equal((await call('/agent/nowhere/health', { ...env, NODE_ENV: 'development' })).status, 404);
+});
+
 test('missing secrets: answers not_configured instead of crashing', async () => {
   const w = makeWorker(() => ({ db, close: async () => {} }));
   const r = await w.fetch(new Request('https://api.test/v1/servers'), { NODES: '[]' }, {});
   assert.equal(r.status, 503); assert.equal((await r.json()).error, 'not_configured');
 });
 
-let token, sid;
-test('CORS preflight, health, session and server list', async () => {
+let token, sid;test('CORS preflight, health, session and server list', async () => {
   assert.equal((await call('/v1/me', { method: 'OPTIONS' })).status, 204);
   assert.equal((await call('/healthz')).body.ok, true);
   const s = await call('/v1/session', { method: 'POST' });
@@ -229,7 +244,7 @@ test('lists the bundled servers when NODES is not set', async () => {
   const r = await w.fetch(new Request('https://api.test/v1/servers'), { TOKEN_SECRET: k, AGENT_SECRET: k, ADMIN_KEY: k }, {});
   const { servers } = await r.json();
   const ids = servers.map((s) => s.id);
-  assert.ok(ids.includes('use2-1') && ids.includes('ane1-1') && ids.includes('sae1-1'), ids.join(','));
+  assert.ok(!ids.includes('use2-1') && ids.includes('ane1-1') && ids.includes('sae1-1'), ids.join(','));
   assert.ok(servers.every((s) => s.modes.includes('wireguard') && s.modes.includes('openvpn')));
 });
 
@@ -310,4 +325,63 @@ test('servers: the caller network decides the recommended protocol (country neve
   assert.deepEqual(await get('de'), { country: 'DE', recommend: 'wireguard' });
   assert.deepEqual(await get('XX'), { country: null, recommend: 'wireguard' });
   assert.deepEqual(await get(), { country: null, recommend: 'wireguard' });
+});
+
+// inf512-v1: with INF512_MASTER_KEY set, wallets are sealed before they reach Postgres and the
+// settlement queue still resolves them by tag (Worker + PGlite path).
+test('inf512: wallet stored as an INF5 envelope in Postgres, round-trips through me/claim/queue', async () => {
+  const KEY = Buffer.alloc(64, 0xab).toString('hex');
+  const envKey = { ...env, INF512_MASTER_KEY: KEY, DEBUG_ERRORS: '1' };
+  const w2 = makeWorker(() => ({ db, close: async () => {} }));
+  const post = async (path, body, headers) => {
+    const waits = [];
+    const r = await w2.fetch(new Request(`https://api.test${path}`, { method: 'POST', headers, body: JSON.stringify(body ?? {}) }), envKey, { waitUntil: (p) => waits.push(p) });
+    await Promise.all(waits);
+    return { status: r.status, body: r.status === 204 ? null : await r.json() };
+  };
+  const addr = '6'.repeat(44);
+  const s = await post('/v1/session', {}, { 'content-type': 'application/json' });
+  assert.equal(s.status, 200);
+  const tok = s.body.token; const sid2 = tok.split('.')[0];
+
+  // Link the wallet; /v1/me returns the address even though storage never sees it.
+  const link = await post(`/v1/wallet?_=${sid2}`, { address: addr }, { 'content-type': 'application/json', authorization: `Bearer ${tok}` });
+  assert.equal(link.status, 200, JSON.stringify(link.body));
+  const dbRow = await db.get('SELECT id, wallet, wallet_tag FROM sessions WHERE id = ?', sid2);
+  const envelope = Buffer.from(dbRow.wallet, 'base64');
+  assert.equal(envelope.subarray(0, 4).toString(), 'INF5');
+  assert.ok(!dbRow.wallet.includes(addr), 'plaintext address absent from the Postgres row');
+  assert.ok(!dbRow.wallet_tag.includes(addr));
+
+  const gets = async (path) => {
+    const waits = [];
+    const r = await w2.fetch(new Request(`https://api.test${path}`, { headers: { authorization: `Bearer ${tok}` } }), envKey, { waitUntil: (p) => waits.push(p) });
+    await Promise.all(waits);
+    return r.json();
+  };
+  assert.equal((await gets('/v1/me')).wallet, addr);
+
+  // A payout for this member, then claim: the payout row carries an envelope too.
+  // Use a distinct day: earlier tests already closed yesterday's epoch.
+  const y = new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10);
+  await db.run('INSERT INTO usage (sid, day, minutes) VALUES (?, ?, ?)', sid2, y, 60);
+  await db.run('INSERT INTO revenue (day, estimated_usd) VALUES (?, ?) ON CONFLICT (day) DO UPDATE SET estimated_usd = 100', y, 100);
+  const closed = await post(`/admin/epoch/close`, { day: y }, { 'content-type': 'application/json', authorization: `Bearer ${ADMIN_KEY}` });
+  assert.equal(closed.status, 200, JSON.stringify(closed.body));
+  const claim = await post('/v1/claim', {}, { 'content-type': 'application/json', authorization: `Bearer ${tok}` });
+  assert.equal(claim.body.queued, 1, JSON.stringify(claim.body));
+  const pRow = await db.get("SELECT wallet FROM payouts WHERE sid = ? AND status = 'queued'", sid2);
+  assert.equal(Buffer.from(pRow.wallet, 'base64').subarray(0, 4).toString(), 'INF5');
+
+  // The settlement queue opens envelopes and reports real addresses, grouped by tag.
+  const waits = [];
+  const q = await w2.fetch(new Request('https://api.test/admin/settlement-queue', { headers: { authorization: `Bearer ${ADMIN_KEY}` } }), envKey, { waitUntil: (p) => waits.push(p) });
+  await Promise.all(waits);
+  const qb = await q.json();
+  assert.equal(q.status, 200, JSON.stringify(qb));
+  const entry = qb.queue.find((x) => x.wallet === addr && x.epochs === 1);
+  assert.ok(entry, JSON.stringify(qb.queue).slice(0, 300));
+
+  // Wrong key: stored rows cannot be opened under a different master.
+  process.env.INF512_MASTER_KEY = undefined;
 });

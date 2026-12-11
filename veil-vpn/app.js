@@ -365,7 +365,9 @@ $('#srv-list').addEventListener('click', async (e) => {
   rememberServer(selected);
   renderLoc(); renderServers($('#srv-search').value);
   location.hash = 'connect';
-  if (conn.state === 'on') { conn = await api.disconnect(); paintConn(); power.click(); }
+  // Connected, connecting or reconnecting: move to the new location. Without this a tunnel that is
+  // retrying keeps retrying the old one.
+  if (conn.state !== 'off') { attempt++; conn = await api.disconnect(); paintConn(); power.click(); }
 });
 
 // ---------------------------------------------------------------- ads
@@ -678,7 +680,7 @@ statTimer = setInterval(async () => {
       if (ANDROID && connectFlight && s.state === 'off' && !s.error) { /* keep the Connecting just shown */ }
       else {
         // The supervisor gave up after connect() had already returned (the handshake wait is longer than that call).
-        if (ANDROID && conn.state === 'connecting' && s.state === 'off' && s.error) noteConnectError(s.error);
+        if (ANDROID && conn.state === 'connecting' && s.state === 'off' && s.error) { noteConnectError(s.error); if (s.error === 'pass_required') showGate(); }
         const changed = s.state !== conn.state || JSON.stringify(s.network) !== JSON.stringify(conn.network);
         conn = s; if (changed) paintConn();
       }
