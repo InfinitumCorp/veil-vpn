@@ -175,7 +175,9 @@ class Bridge(
         withTimeoutOrNull(15_000) {
             while (Vpn.state == "connecting" || (Vpn.state == "off" && Vpn.lastError == null)) delay(250)
         }
-        if (Vpn.state == "off" && Vpn.lastError != null) throw ApiError(Vpn.lastError!!)
+        // Read lastError once: the service thread can clear it between a check and a second read.
+        val failed = Vpn.lastError
+        if (Vpn.state == "off" && failed != null) throw ApiError(failed)
         return Vpn.snapshot().toString()
     }
 }
