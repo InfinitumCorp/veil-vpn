@@ -84,8 +84,12 @@ test('extension: Sign in / Create a Cumulus ID, then sign out', async () => {
   await handlers.signIn({});
   const s2 = new URL(tabs[1]).searchParams.get('state');
   assert.notEqual(s2, state); assert.equal(new URL(tabs[1]).searchParams.has('prompt'), false);
-  await listeners.tabUpdated(2, { url: `https://infinitumveilvpn.app/app-signin/?to=ext&code=one-time-code&state=${s2}` });
+  // Reported twice before the first trade finishes (redirect, reload): the code is traded once,
+  // and no error is left over the sign-in that worked.
+  const ret = `https://infinitumveilvpn.app/app-signin/?to=ext&code=one-time-code&state=${s2}`;
+  listeners.tabUpdated(2, { url: ret }); listeners.tabUpdated(2, { url: ret });
   await new Promise((r) => setTimeout(r, 10));
+  assert.equal(calls.filter((c) => c === 'POST https://ru-mirror.test/api/id/token').length, 1);
   const acct = await handlers.account();
   assert.equal(acct.signedIn, true); assert.equal(acct.profile.email, 'alice@cumuluscloud.app');
   assert.ok(closed.includes(2));

@@ -76,9 +76,19 @@ async function signIn({ create = false } = {}) {
   await set('local', 'cidTab', tab.id);
   return { opened: true };
 }
+// The return URL can be reported twice (redirect, reload) before the first trade is done; both
+// would read the same pending sign-in, and the second trade of the one-time code fails and shows an
+// error over a sign-in that worked. One trade per state at a time.
+const finishing = new Set();
 async function finishSignIn(url, tabId) {
-  const pending = await get('local', 'cidPending');
   const q = new URL(url).searchParams;
+  const st = q.get('state');
+  if (finishing.has(st)) return;
+  finishing.add(st);
+  try { await finishOnce(q, tabId); } finally { finishing.delete(st); }
+}
+async function finishOnce(q, tabId) {
+  const pending = await get('local', 'cidPending');
   if (!pending || Date.now() - pending.at > 30 * 60_000) return;
   // Any page can send a tab to the return URL with a code. One that does not carry this sign-in's
   // state is not ours: leave it, and keep the pending sign-in so it cannot be cancelled that way.
