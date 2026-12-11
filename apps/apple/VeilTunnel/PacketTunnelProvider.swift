@@ -191,7 +191,9 @@ private struct TunnelProviderConfig {
         let values = proto?.providerConfiguration ?? [:]
         wgQuick = values[TunnelProviderKey.wgQuick] as? String
         server = values[TunnelProviderKey.server] as? String
-        token = values[TunnelProviderKey.token] as? String
+        // Empty for an imported configuration: it is not a VEIL lease, so nothing renews it
+        // (a renewal would move its traffic onto a VEIL server).
+        token = (values[TunnelProviderKey.token] as? String).flatMap { $0.isEmpty ? nil : $0 }
         if let raw = values[TunnelProviderKey.controlURL] as? String { controlURL = URL(string: raw) }
         tor = values[TunnelProviderKey.tor] as? Bool ?? false
         block = values[TunnelProviderKey.block] as? Bool ?? true

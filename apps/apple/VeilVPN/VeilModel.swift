@@ -57,6 +57,10 @@ final class VeilModel {
     private var lastAlertAt: Date?
     private var sceneActive = true
     private var uiTest = false
+    /// Bumped by every connect and disconnect, so a connect that was cancelled stops where it is.
+    private var attempt = 0
+    private var leaving: Task<Void, Never>?
+    private var ikeRenewedAt = Date.distantPast
 
     init() {
         let isUITest = CommandLine.arguments.contains("-veil-ui-test")
@@ -112,8 +116,13 @@ final class VeilModel {
 
     func togglePower() async {
         if link.state != .off {
+            attempt += 1
+            busy = false
             await tunnels.disconnect()
             link = TunnelSnapshot(server: selectedID, region: link.region, proto: settings.tunnelProto)
+            // Ends the lease on the server. Not awaited here, so the button answers at once; the next
+            // connect waits for it, so it cannot undo that one.
+            leaving = Task { [client] in _ = try? await client.disconnect() }
             return
         }
         guard let server = selected else {
@@ -124,16 +133,21 @@ final class VeilModel {
             show(VeilCopy.error("tor_unavailable"))
             return
         }
+        attempt += 1
+        let mine = attempt
         link.state = .connecting
         link.server = server.id
         busy = true
-        defer { busy = false }
+        defer { if mine == attempt { busy = false } }
         do {
+            await leaving?.value
             try await persistToken()
             if settings.tunnelProto == "ikev2" {
                 let result = try await client.connect(server: server.id, mode: "ikev2", publicKey: nil, tor: settings.tor, block: settings.block, manual: false)
                 guard let login = result.ikev2 else { throw VeilAPIError("ikev2_unavailable") }
+                guard mine == attempt else { return }
                 try await tunnels.connectIKEv2(login, settings: settings)
+                ikeRenewedAt = Date()
                 link.region = result.server.region
                 link.tor = result.tor
                 link.proto = "ikev2"
@@ -147,15 +161,23 @@ final class VeilModel {
                     allowedIPs: remote.allowedIPs, keepalive: remote.keepalive
                 )
                 guard config.hasProtectedDNS else { throw VeilAPIError("config_no_dns") }
+                guard mine == attempt else { return }
                 try await tunnels.connectWireGuard(config, server: server.id, region: result.server.region, token: await client.currentToken(), controlURL: controlURL, settings: settings, device: device)
                 link.region = result.server.region
                 link.tor = result.tor
                 link.proto = "wireguard"
             }
+            // Cancelled while the system was starting the tunnel.
+            guard mine == attempt else {
+                await tunnels.disconnect()
+                return
+            }
+            busy = false
             defaults.set(server.id, forKey: "veil-vpn-server")
             await persistToken()
             await loadAd()
         } catch {
+            guard mine == attempt else { return }
             link.state = .off
             show(Self.message(error))
         }
@@ -180,7 +202,7 @@ final class VeilModel {
                 show("That configuration does not cover every network. The kill switch holds only the routes it lists.")
             }
             link.state = .connecting
-            try await tunnels.connectWireGuard(config, server: selectedID ?? "import", region: selected?.region ?? "global", token: await client.currentToken(), controlURL: controlURL, settings: settings, device: device)
+            try await tunnels.connectWireGuard(config, server: selectedID ?? "import", region: selected?.region ?? "global", token: nil, controlURL: controlURL, settings: settings, device: device)
             show("Imported")
         } catch {
             show(Self.message(error))
@@ -343,11 +365,15 @@ final class VeilModel {
             now = Date()
             ticks += 1
             let next = await tunnels.snapshot(previous: link)
-            if next.state != link.state || next.rx != link.rx || next.tx != link.tx || next.tor != link.tor {
-                link = next
-            } else {
-                link.rx = next.rx
-                link.tx = next.tx
+            // While a connect is under way the tunnel still reads as down; that is not news.
+            if !busy {
+                if next.state != link.state || next.rx != link.rx || next.tx != link.tx || next.tor != link.tor {
+                    link = next
+                } else {
+                    link.rx = next.rx
+                    link.tx = next.tx
+                }
+                await renewIKEv2Lease()
             }
             if ticks % 10 == 0 {
                 await reloadAccount()
@@ -356,6 +382,19 @@ final class VeilModel {
             }
             if ticks % 30 == 0 { await loadAd() }
             try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+    }
+
+    /// The server ends an IKEv2 login after 15 minutes unless it is renewed. WireGuard's
+    /// extension renews itself; IKEv2 is the system's tunnel, so the app has to.
+    private func renewIKEv2Lease() async {
+        guard link.state == .on, link.proto == "ikev2", let server = link.server ?? selectedID,
+              Date().timeIntervalSince(ikeRenewedAt) >= 600 else { return }
+        ikeRenewedAt = Date()
+        do {
+            _ = try await client.connect(server: server, mode: "ikev2", publicKey: nil, tor: settings.tor, block: settings.block, manual: false)
+        } catch {
+            ikeRenewedAt = Date(timeIntervalSinceNow: -540) // try again in a minute
         }
     }
 
