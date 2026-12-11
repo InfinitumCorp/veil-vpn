@@ -58,3 +58,13 @@ test('relay: the path cannot move the request to another host', async () => {
 test('relay: unknown node', async () => {
   assert.equal((await hit(`/agent/nowhere/health?public=${AGENT_SECRET}`)).status, 404);
 });
+
+test('relay: the caller\'s query reaches the node, without the relay token', async () => {
+  const r = await hit(`/agent/ams/blocked?sid=abc123&ip=10.66.0.9&public=${AGENT_SECRET}`);
+  assert.equal(r.status, 200);
+  const sent = new URL(r.sent[0].url);
+  assert.equal(sent.pathname, '/blocked');
+  assert.equal(sent.searchParams.get('sid'), 'abc123');
+  assert.equal(sent.searchParams.get('ip'), '10.66.0.9');
+  assert.equal(sent.searchParams.has('public'), false);
+});
