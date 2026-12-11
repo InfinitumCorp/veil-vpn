@@ -22,6 +22,7 @@ class Bridge(
     private val reply: (id: String, result: String?, error: String?) -> Unit,
     private val askVpnPermission: suspend (Intent?) -> Boolean,
     private val openVpnSettings: () -> Unit,
+    private val startSignIn: (create: Boolean) -> Unit,
 ) {
     private val api = ControlApi(ctx)
     private val prefs = ctx.getSharedPreferences("veil", Context.MODE_PRIVATE)
@@ -46,17 +47,29 @@ class Bridge(
             it.put("network", NetworkGuard.current(ctx))   // decided on the phone, never sent anywhere
         }.toString()
         "servers" -> {
-            val list: JSONArray = api.call("GET", "/v1/servers").getJSONArray("servers")
+            val res = api.call("GET", "/v1/servers")
+            Vpn.noteNetwork(ctx, res.optJSONObject("network"))
+            val list: JSONArray = res.getJSONArray("servers")
             for (i in 0 until list.length()) list.getJSONObject(i).let {
                 prefs.edit().putString("server_name_${it.getString("id")}", it.getString("city")).apply()
             }
             list.toString()
         }
-        "connect" -> connect(p.getString("server"))
+        "connect" -> connect(connectServer(p))
         "disconnect" -> {
             VeilService.disconnect(ctx)
             withTimeoutOrNull(5_000) { while (Vpn.state != "off") delay(100) }
             Vpn.snapshot().toString()
+        }
+        "account" -> CidSignIn.account(ctx).toString()
+        "signIn" -> { startSignIn(p.optBoolean("create", false)); JSONObject().put("opened", true).toString() }
+        "signOut" -> {
+            if (Vpn.state != "off") {
+                VeilService.disconnect(ctx)
+                withTimeoutOrNull(5_000) { while (Vpn.state != "off") delay(100) }
+            }
+            CidSignIn.signOut(ctx)
+            JSONObject().put("signedIn", false).toString()
         }
         "me" -> api.call("GET", "/v1/me").toString()
         "pool" -> api.call("GET", "/v1/pool").toString()
@@ -64,6 +77,17 @@ class Bridge(
         "blocked" -> api.call("GET", "/v1/blocked").toString()
         "ad" -> api.call("GET", "/v1/ads?region=" + URLEncoder.encode(p.optString("region", "global"), "UTF-8")).toString()
         "adEvent" -> api.call("POST", "/v1/ads/event", JSONObject().put("ad", p.getString("ad")).put("kind", p.getString("kind"))).toString()
+        // The free-access gate: one curated ad on start-up unlocks 24 hours of VEIL VPN.
+        "passStatus" -> api.passExp().let { exp ->
+            if (exp > 0) JSONObject().put("required", true).put("exp", exp).toString()
+            else api.call("POST", "/v1/pass/check", JSONObject()).toString()
+        }
+        "passStart" -> api.call("POST", "/v1/pass/start", JSONObject().put("region", p.optString("region", "global"))).toString()
+        "passFinish" -> {
+            val r = api.call("POST", "/v1/pass/finish", JSONObject().put("ticket", p.getString("ticket")))
+            api.savePass(r.getString("pass"), r.getLong("exp"))
+            JSONObject().put("exp", r.getLong("exp")).toString()
+        }
         "wallet" -> api.call("POST", "/v1/wallet", JSONObject().put("address", p.opt("address") ?: JSONObject.NULL)).toString()
         "claim" -> api.call("POST", "/v1/claim").toString()
         // A set-up for another device (laptop, iPhone, router): WireGuard needs the public key the
@@ -72,11 +96,13 @@ class Bridge(
         "manual" -> {
             val mode = p.getString("mode")
             val proxyMode = mode == "vless" || mode == "vless-ws" || mode == "shadowsocks" || mode == "shadowsocks-ws"
-            api.call("POST", "/v1/connect", JSONObject()
+            val body = JSONObject()
                 .put("server", p.getString("server")).put("mode", mode).put("manual", true)
                 .put("publicKey", p.optString("publicKey", ""))
                 .put("tor", if (proxyMode) false else prefs.getBoolean("tor", false))
-                .put("block", prefs.getBoolean("block", true))).toString()
+                .put("block", prefs.getBoolean("block", true))
+            if (prefs.getBoolean("geo", false)) body.put("geo", true)
+            api.call("POST", "/v1/connect", body).toString()
         }
         "settings" -> JSONObject()
             .put("proto", Vpn.chosenProtocol(ctx))
@@ -85,15 +111,16 @@ class Bridge(
             .put("auto", prefs.getBoolean("auto", false))
             .put("tor", prefs.getBoolean("tor", false))
             .put("block", prefs.getBoolean("block", true))
+            .put("geo", prefs.getBoolean("geo", false))
             .put("alerts", prefs.getBoolean("alerts", true))
             .toString()
         "setting" -> {
             when (val k = p.getString("key")) {
                 "earn", "auto" -> prefs.edit().putBoolean(k, p.getBoolean("value")).apply()
                 "alerts" -> { prefs.edit().putBoolean(k, p.getBoolean("value")).apply(); NetworkGuard.register(ctx) }
-                "tor", "block" -> {
+                "tor", "block", "geo" -> {
                     prefs.edit().putBoolean(k, p.getBoolean("value")).apply()
-                    // Re-register with the node so it updates this device's Tor and blocking settings.
+                    // Re-register with the node so it updates this device's Tor, blocking, and geo settings.
                     val server = Vpn.server
                     if (Vpn.state != "off" && server != null) runCatching { Vpn.connect(ctx, server, reconnect = true) }
                 }
@@ -113,19 +140,44 @@ class Bridge(
         else -> throw ApiError("unknown_call")
     }
 
+    /** A blank server means Connect was pressed with no location chosen: reuse the last connection. */
+    private fun connectServer(p: JSONObject): String {
+        val raw = if (!p.has("server") || p.isNull("server")) "" else p.optString("server", "")
+        val id = raw.trim().ifEmpty { prefs.getString("last_server", null)?.trim().orEmpty() }
+        if (id.isEmpty()) throw ApiError("no_server")
+        return id
+    }
+
     private suspend fun connect(server: String): String {
-        if (Vpn.chosenProtocol(ctx) == "ikev2") {
-            // Android asks once whether VEIL may add its IKEv2 profile (the system's own dialog).
-            val r = api.call("POST", "/v1/connect", JSONObject().put("server", server).put("mode", "ikev2")
-                .put("tor", prefs.getBoolean("tor", false)).put("block", prefs.getBoolean("block", true)))
-            val consent = Ikev2.provision(ctx, r.getJSONObject("ikev2"))
-            if (consent != null && !askVpnPermission(consent)) throw ApiError("vpn_permission_denied")
-        } else if (!askVpnPermission(null)) throw ApiError("vpn_permission_denied")
-        prefs.edit().putString("last_server", server).apply()
-        VeilService.connect(ctx, server)
-        // Wait briefly for the first handshake; the UI keeps polling "state" after this.
-        withTimeoutOrNull(15_000) { while (Vpn.state == "connecting" || Vpn.state == "off") delay(250) }
-        if (Vpn.state == "off" && Vpn.lastError != null) throw ApiError(Vpn.lastError!!)
+        // Visible to the UI poll before the service thread runs, and clears a stale error from last time.
+        val was = Vpn.running()
+        Vpn.begin(server)
+        try {
+            if (Vpn.chosenProtocol(ctx) == "ikev2") {
+                // Android asks once whether VEIL may add its IKEv2 profile (the system's own dialog).
+                val ikeBody = JSONObject().put("server", server).put("mode", "ikev2")
+                    .put("tor", prefs.getBoolean("tor", false)).put("block", prefs.getBoolean("block", true))
+                if (prefs.getBoolean("geo", false)) ikeBody.put("geo", true)
+                val r = api.call("POST", "/v1/connect", ikeBody)
+                val consent = Ikev2.provision(ctx, r.getJSONObject("ikev2"))
+                if (consent != null && !askVpnPermission(consent)) throw ApiError("vpn_permission_denied")
+            } else if (!askVpnPermission(null)) throw ApiError("vpn_permission_denied")
+            // Cancel was tapped while we were waiting for the server or for permission.
+            if (Vpn.state == "off") return Vpn.snapshot().toString()
+            prefs.edit().putString("last_server", server).apply()
+            VeilService.connect(ctx, server)
+        } catch (e: Exception) {
+            if (was != null) Vpn.restore(was) else Vpn.markOff()
+            throw e
+        }
+        // The service keeps going after this. A failure that already tore the tunnel down is reported now,
+        // instead of the UI sitting on Connecting until this wait ends.
+        withTimeoutOrNull(15_000) {
+            while (Vpn.state == "connecting" || (Vpn.state == "off" && Vpn.lastError == null)) delay(250)
+        }
+        // Read lastError once: the service thread can clear it between a check and a second read.
+        val failed = Vpn.lastError
+        if (Vpn.state == "off" && failed != null) throw ApiError(failed)
         return Vpn.snapshot().toString()
     }
 }

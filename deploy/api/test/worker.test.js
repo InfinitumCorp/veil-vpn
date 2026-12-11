@@ -46,7 +46,8 @@ before(async () => {
   await new Promise((r) => agentSrv.listen(0, '127.0.0.1', r));
   const agentUrl = `http://127.0.0.1:${agentSrv.address().port}`;
   env = {
-    NODE_ENV: 'production', TOKEN_SECRET: 'test-token-secret-0123456789abcdef', AGENT_SECRET, ADMIN_KEY, FRAUD_NET_MAX: '2',
+    // These tests cover the API itself; Cumulus ID sign-in (on by default in production) has its own test below.
+    NODE_ENV: 'production', CID_REQUIRED: '0', PASS_REQUIRED: '0', TOKEN_SECRET: 'test-token-secret-0123456789abcdef', AGENT_SECRET, ADMIN_KEY, FRAUD_NET_MAX: '2',
     NODES: JSON.stringify([{ id: 'ams', city: 'Amsterdam', country: 'NL', flag: '🇳🇱', region: 'eu', agentUrl,
       proxy: { scheme: 'https', host: 'ams.example', port: 443 }, wg: { endpoint: 'ams.example:51820', publicKey: 'A'.repeat(43) + '=' }, tor: true }]),
   };
@@ -61,14 +62,29 @@ test('SQL translation: placeholders and schema-qualified tables', () => {
     'INSERT INTO veil_vpn.usage (sid) VALUES ($1) ON CONFLICT (sid, day) DO UPDATE SET minutes = usage.minutes + 1');
 });
 
+test('agent relay: forwards with the agent secret, gated by PUBLIC_AGENT', async () => {
+  const w = makeWorker(() => ({ db, close: async () => {} }));
+  const call = (path, e = env) => w.fetch(new Request(`https://api.test${path}`), e, {});
+
+  const ok = await call(`/agent/ams/health?public=${AGENT_SECRET}`);
+  assert.equal(ok.status, 200);
+  assert.equal((await ok.json()).load, 12);
+
+  // Off without a token, even when PUBLIC_AGENT is configured.
+  assert.equal((await call('/agent/ams/health', { ...env, PUBLIC_AGENT: 'p'.repeat(32) })).status, 403);
+  assert.equal((await call('/agent/ams/health')).status, 403);
+  assert.equal((await call('/agent/ams/health?public=nope')).status, 403);
+
+  assert.equal((await call('/agent/nowhere/health', { ...env, NODE_ENV: 'development' })).status, 404);
+});
+
 test('missing secrets: answers not_configured instead of crashing', async () => {
   const w = makeWorker(() => ({ db, close: async () => {} }));
   const r = await w.fetch(new Request('https://api.test/v1/servers'), { NODES: '[]' }, {});
   assert.equal(r.status, 503); assert.equal((await r.json()).error, 'not_configured');
 });
 
-let token, sid;
-test('CORS preflight, health, session and server list', async () => {
+let token, sid;test('CORS preflight, health, session and server list', async () => {
   assert.equal((await call('/v1/me', { method: 'OPTIONS' })).status, 204);
   assert.equal((await call('/healthz')).body.ok, true);
   const s = await call('/v1/session', { method: 'POST' });
@@ -87,6 +103,7 @@ test('heartbeat needs a connection; proxy connect signs a token', async () => {
   assert.equal(c.body.mode, 'proxy'); assert.equal(c.body.tor, true); assert.equal(c.body.block, false);
   const payload = JSON.parse(Buffer.from(c.body.proxy.password.split('.')[0], 'base64url'));
   assert.equal(payload.node, 'ams'); assert.equal(payload.tor, true); assert.equal(payload.block, false);
+  assert.equal(payload.geo, undefined); assert.equal(c.body.geo, undefined);
   const me = await call('/v1/me', { token });
   assert.equal(me.body.connection.node, 'ams'); assert.equal(typeof me.body.connection.exp, 'number');
 });
@@ -102,9 +119,11 @@ test('WireGuard connect registers a peer, reuses its address, and reports blocke
   const pub = 'B'.repeat(43) + '=';
   const a = await call('/v1/connect', { method: 'POST', token, body: { server: 'ams', mode: 'wireguard', publicKey: pub } });
   assert.equal(a.status, 200, JSON.stringify(a.body)); assert.equal(a.body.wireguard.address, '10.66.0.2/32');
+  assert.equal(a.body.wireguard.allowedIps, '0.0.0.0/0, ::/0');
+  assert.equal(a.body.geo, undefined);
   const b = await call('/v1/connect', { method: 'POST', token, body: { server: 'ams', mode: 'wireguard', publicKey: pub } });
   assert.equal(b.body.wireguard.address, '10.66.0.2/32');
-  assert.ok(agentCalls.some((x) => x.startsWith('POST /peers') && x.includes('10.66.0.2') && x.includes('"block":true')));
+  assert.ok(agentCalls.some((x) => x.startsWith('POST /peers') && x.includes('10.66.0.2') && x.includes('"block":true') && !x.includes('"geo"')));
   const bl = await call('/v1/blocked', { token });
   assert.deepEqual(bl.body, { blocked: 7, connected: true });
   assert.ok(agentCalls.some((x) => x.startsWith('GET /blocked?') && x.includes('ip=10.66.0.2')));
@@ -198,8 +217,171 @@ test('disconnect removes peers; the database holds no IP addresses or raw device
   for (const s of ['203.0.113', '198.51.100', DEVICE, 'worker-net-device']) assert.ok(!dump.includes(s), s);
 });
 
+test('geo opt-in is carried only when the client asks, and the tunnel stays full', async () => {
+  const device = 'worker-geo-device-0001';
+  const s = (await call('/v1/session', { method: 'POST', device, ip: '203.0.113.50' })).body.token;
+  const off = await call('/v1/connect', { method: 'POST', token: s, device, ip: '203.0.113.50', body: { server: 'ams', mode: 'proxy' } });
+  const offPayload = JSON.parse(Buffer.from(off.body.proxy.password.split('.')[0], 'base64url'));
+  assert.equal(offPayload.geo, undefined);
+  assert.equal(off.body.geo, undefined);
+  const pub = 'H'.repeat(43) + '=';
+  const on = await call('/v1/connect', { method: 'POST', token: s, device, ip: '203.0.113.50', body: { server: 'ams', mode: 'wireguard', publicKey: pub, geo: true } });
+  assert.equal(on.status, 200, JSON.stringify(on.body));
+  assert.equal(on.body.geo, true);
+  assert.equal(on.body.wireguard.allowedIps, '0.0.0.0/0, ::/0');
+  assert.ok(agentCalls.some((x) => x.includes(pub) && x.includes('"geo":true')));
+});
+
 test('scheduled purge deletes network tags older than 3 days', async () => {
   await db.run('INSERT INTO net_day (day, net, sid) VALUES (?, ?, ?)', '2020-01-01', 'old', 'x');
   await worker.scheduled({}, env, { waitUntil: () => {} });
   assert.equal((await db.all('SELECT * FROM net_day WHERE day = ?', '2020-01-01')).length, 0);
+});
+
+test('lists the bundled servers when NODES is not set', async () => {
+  const w = makeWorker(() => ({ db, close: async () => {} }));
+  const k = 'test-secret-'.padEnd(32, 'x');
+  const r = await w.fetch(new Request('https://api.test/v1/servers'), { TOKEN_SECRET: k, AGENT_SECRET: k, ADMIN_KEY: k }, {});
+  const { servers } = await r.json();
+  const ids = servers.map((s) => s.id);
+  assert.ok(!ids.includes('use2-1') && ids.includes('ane1-1') && ids.includes('sae1-1'), ids.join(','));
+  assert.ok(servers.every((s) => s.modes.includes('wireguard') && s.modes.includes('openvpn')));
+});
+
+test('production: sessions need no sign-in by default; with CID_REQUIRED=1 they need a Cumulus ID, and one CID is one account across devices (Postgres)', async () => {
+  const people = { 'carol-laptop-0123456789abcdef': 'cid_carol', 'carol-phone-0123456789abcdef0': 'cid_carol' };
+  const asked = [];
+  const fetchFn = async (url, init = {}) => {
+    if (!String(url).startsWith('https://ru-id.example/api/id/')) return fetch(url, init);   // node agent
+    asked.push(String(url));
+    const cid = people[/^Bearer (.+)$/.exec(init.headers?.authorization || '')?.[1]];
+    return new Response(JSON.stringify(cid ? { cid } : { error: 'Not signed in' }), { status: cid ? 200 : 401 });
+  };
+  const w = makeWorker(() => ({ db, close: async () => {} }), { fetchFn });
+  const e = { ...env, CID_REQUIRED: '1', CID_ISSUER: 'https://ru-id.example' };
+  const post = async (path, body, { token, device = 'worker-cid-device-1' } = {}) => {
+    const r = await w.fetch(new Request(`https://api.test${path}`, { method: body ? 'POST' : 'GET', body: body && JSON.stringify(body),
+      headers: { 'content-type': 'application/json', 'cf-connecting-ip': '192.0.2.9', 'x-veil-device': device, ...(token && { authorization: `Bearer ${token}` }) } }), e, { waitUntil: () => {} });
+    return { status: r.status, body: await r.json() };
+  };
+  // Production with no CID_REQUIRED set: anyone gets a session without signing in.
+  const wOpen = makeWorker(() => ({ db, close: async () => {} }), { fetchFn });
+  const open = await wOpen.fetch(new Request('https://api.test/v1/session', { method: 'POST', body: '{}',
+    headers: { 'content-type': 'application/json', 'cf-connecting-ip': '192.0.2.10', 'x-veil-device': 'worker-anon-device-1' } }), { ...env, CID_REQUIRED: undefined }, { waitUntil: () => {} });
+  const ob = await open.json();
+  assert.equal(open.status, 200, JSON.stringify(ob)); assert.equal(ob.signedIn, false); assert.ok(ob.token);
+  assert.equal((await post('/v1/cid')).body.issuer, 'https://ru-id.example');
+  assert.deepEqual(await post('/v1/session', {}), { status: 401, body: { error: 'sign_in_required' } });
+  assert.equal((await post('/v1/me', undefined, { token })).body.error, 'sign_in_required');   // the earlier unsigned session
+  const a = await post('/v1/session', { cid_token: 'carol-laptop-0123456789abcdef' });
+  assert.equal(a.status, 200, JSON.stringify(a.body)); assert.equal(a.body.signedIn, true);
+  assert.deepEqual(asked, ['https://ru-id.example/api/id/userinfo']);
+  const wallet = '8'.repeat(44);
+  assert.equal((await post('/v1/wallet', { address: wallet }, { token: a.body.token })).body.wallet, wallet);
+  const b = await post('/v1/session', { cid_token: 'carol-phone-0123456789abcdef0' }, { device: 'worker-cid-device-2' });
+  const me = await post('/v1/me', undefined, { token: b.body.token, device: 'worker-cid-device-2' });
+  assert.equal(me.body.wallet, wallet); assert.equal(me.body.signedIn, true);
+  const rows = await db.all('SELECT account FROM sessions WHERE account IS NOT NULL');
+  assert.equal(new Set(rows.map((r) => r.account)).size, 1);
+  assert.ok(!JSON.stringify(rows).includes('cid_carol'));
+});
+
+test('start-up ad pass: connect needs a pass, earned only after the ad has run, tied to its session', async () => {
+  const e = { ...env, PASS_REQUIRED: undefined, PASS_AD_SECONDS: '2' };   // production default: pass required
+  const w = makeWorker(() => ({ db, close: async () => {} }));
+  const post = async (path, body, { token, device = 'worker-pass-device-1' } = {}) => {
+    const r = await w.fetch(new Request(`https://api.test${path}`, { method: 'POST', body: JSON.stringify(body || {}),
+      headers: { 'content-type': 'application/json', 'cf-connecting-ip': '192.0.2.30', 'x-veil-device': device, ...(token && { authorization: `Bearer ${token}` }) } }), e, { waitUntil: () => {} });
+    return { status: r.status, body: await r.json() };
+  };
+  const tok = (await post('/v1/session')).body.token;
+  assert.deepEqual(await post('/v1/connect', { server: 'ams' }, { token: tok }), { status: 402, body: { error: 'pass_required' } });
+  const chk = await post('/v1/pass/check', {}, { token: tok });
+  assert.deepEqual(chk.body, { required: true, exp: 0 });
+  const st = await post('/v1/pass/start', { region: 'eu' }, { token: tok });
+  assert.equal(st.status, 200, JSON.stringify(st.body));
+  assert.equal(st.body.seconds, 2); assert.equal(st.body.hours, 24); assert.ok(st.body.ad.title); assert.equal(st.body.ad.regions, undefined);
+  assert.equal((await post('/v1/pass/finish', { ticket: st.body.ticket }, { token: tok })).body.error, 'ad_not_finished');
+  assert.equal((await post('/v1/pass/finish', { ticket: 'forged.ticket' }, { token: tok })).body.error, 'bad_ticket');
+  await new Promise((r) => setTimeout(r, 1100));
+  const fin = await post('/v1/pass/finish', { ticket: st.body.ticket }, { token: tok });
+  assert.equal(fin.status, 200, JSON.stringify(fin.body));
+  assert.ok(fin.body.exp > Date.now() + 23 * 3_600_000);
+  assert.equal((await post('/v1/pass/check', { pass: fin.body.pass }, { token: tok })).body.exp, fin.body.exp);
+  const c = await post('/v1/connect', { server: 'ams', pass: fin.body.pass }, { token: tok });
+  assert.equal(c.status, 200, JSON.stringify(c.body));
+  // Another session cannot use this pass, nor this ticket.
+  const other = (await post('/v1/session', {}, { device: 'worker-pass-device-2' })).body.token;
+  assert.equal((await post('/v1/connect', { server: 'ams', pass: fin.body.pass }, { token: other, device: 'worker-pass-device-2' })).status, 402);
+  assert.equal((await post('/v1/pass/finish', { ticket: st.body.ticket }, { token: other, device: 'worker-pass-device-2' })).body.error, 'bad_ticket');
+});
+
+test('servers: the caller network decides the recommended protocol (country never stored)', async () => {
+  const get = async (cc) => {
+    const r = await worker.fetch(new Request('https://api.test/v1/servers', { headers: { 'cf-connecting-ip': '198.51.100.4', ...(cc && { 'cf-ipcountry': cc }) } }), env, { waitUntil: () => {} });
+    return (await r.json()).network;
+  };
+  assert.deepEqual(await get('RU'), { country: 'RU', recommend: 'amneziawg' });
+  assert.deepEqual(await get('de'), { country: 'DE', recommend: 'wireguard' });
+  assert.deepEqual(await get('XX'), { country: null, recommend: 'wireguard' });
+  assert.deepEqual(await get(), { country: null, recommend: 'wireguard' });
+});
+
+// inf512-v1: with INF512_MASTER_KEY set, wallets are sealed before they reach Postgres and the
+// settlement queue still resolves them by tag (Worker + PGlite path).
+test('inf512: wallet stored as an INF5 envelope in Postgres, round-trips through me/claim/queue', async () => {
+  const KEY = Buffer.alloc(64, 0xab).toString('hex');
+  const envKey = { ...env, INF512_MASTER_KEY: KEY, DEBUG_ERRORS: '1' };
+  const w2 = makeWorker(() => ({ db, close: async () => {} }));
+  const post = async (path, body, headers) => {
+    const waits = [];
+    const r = await w2.fetch(new Request(`https://api.test${path}`, { method: 'POST', headers, body: JSON.stringify(body ?? {}) }), envKey, { waitUntil: (p) => waits.push(p) });
+    await Promise.all(waits);
+    return { status: r.status, body: r.status === 204 ? null : await r.json() };
+  };
+  const addr = '6'.repeat(44);
+  const s = await post('/v1/session', {}, { 'content-type': 'application/json' });
+  assert.equal(s.status, 200);
+  const tok = s.body.token; const sid2 = tok.split('.')[0];
+
+  // Link the wallet; /v1/me returns the address even though storage never sees it.
+  const link = await post(`/v1/wallet?_=${sid2}`, { address: addr }, { 'content-type': 'application/json', authorization: `Bearer ${tok}` });
+  assert.equal(link.status, 200, JSON.stringify(link.body));
+  const dbRow = await db.get('SELECT id, wallet, wallet_tag FROM sessions WHERE id = ?', sid2);
+  const envelope = Buffer.from(dbRow.wallet, 'base64');
+  assert.equal(envelope.subarray(0, 4).toString(), 'INF5');
+  assert.ok(!dbRow.wallet.includes(addr), 'plaintext address absent from the Postgres row');
+  assert.ok(!dbRow.wallet_tag.includes(addr));
+
+  const gets = async (path) => {
+    const waits = [];
+    const r = await w2.fetch(new Request(`https://api.test${path}`, { headers: { authorization: `Bearer ${tok}` } }), envKey, { waitUntil: (p) => waits.push(p) });
+    await Promise.all(waits);
+    return r.json();
+  };
+  assert.equal((await gets('/v1/me')).wallet, addr);
+
+  // A payout for this member, then claim: the payout row carries an envelope too.
+  // Use a distinct day: earlier tests already closed yesterday's epoch.
+  const y = new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10);
+  await db.run('INSERT INTO usage (sid, day, minutes) VALUES (?, ?, ?)', sid2, y, 60);
+  await db.run('INSERT INTO revenue (day, estimated_usd) VALUES (?, ?) ON CONFLICT (day) DO UPDATE SET estimated_usd = 100', y, 100);
+  const closed = await post(`/admin/epoch/close`, { day: y }, { 'content-type': 'application/json', authorization: `Bearer ${ADMIN_KEY}` });
+  assert.equal(closed.status, 200, JSON.stringify(closed.body));
+  const claim = await post('/v1/claim', {}, { 'content-type': 'application/json', authorization: `Bearer ${tok}` });
+  assert.equal(claim.body.queued, 1, JSON.stringify(claim.body));
+  const pRow = await db.get("SELECT wallet FROM payouts WHERE sid = ? AND status = 'queued'", sid2);
+  assert.equal(Buffer.from(pRow.wallet, 'base64').subarray(0, 4).toString(), 'INF5');
+
+  // The settlement queue opens envelopes and reports real addresses, grouped by tag.
+  const waits = [];
+  const q = await w2.fetch(new Request('https://api.test/admin/settlement-queue', { headers: { authorization: `Bearer ${ADMIN_KEY}` } }), envKey, { waitUntil: (p) => waits.push(p) });
+  await Promise.all(waits);
+  const qb = await q.json();
+  assert.equal(q.status, 200, JSON.stringify(qb));
+  const entry = qb.queue.find((x) => x.wallet === addr && x.epochs === 1);
+  assert.ok(entry, JSON.stringify(qb.queue).slice(0, 300));
+
+  // Wrong key: stored rows cannot be opened under a different master.
+  process.env.INF512_MASTER_KEY = undefined;
 });

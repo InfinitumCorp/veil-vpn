@@ -1,5 +1,5 @@
-/* Standard Infinitum White, as on infinitumveil.app: white, quiet, Helvetica Neue, one coloured dot. */
-:root { --bg: #ffffff; --ink: #111820; --ink-quiet: #6b6b74; --slate: #49545e; --rule: #e8e8ec; --hover: #f3f3f5; --focus: #1f5fd6; --accent: #5b3fd1;
+﻿/* Standard Infinitum White, as on infinitumveil.app: white, quiet, Helvetica Neue, one coloured dot. */
+:root { --bg: #ffffff; --ink: #111820; --ink-quiet: #6b6b74; --slate: #49545e; --rule: #e8e8ec; --hover: #f3f3f5; --focus: #2454dd; --accent: #2454dd;
   --font: "Helvetica Neue", Helvetica, Arial, sans-serif; color-scheme: light; }
 @media (prefers-contrast: more) { :root { --ink-quiet: var(--ink); --rule: #9a9aa3; } }
 * { box-sizing: border-box; }
@@ -10,15 +10,17 @@ button { font: inherit; color: inherit; cursor: pointer; }
 a { color: inherit; }
 [hidden] { display: none !important; }
 .topbar { display: flex; align-items: center; gap: 0 12px; min-height: 52px; padding: env(safe-area-inset-top, 0px) 14px 0; border-bottom: 1px solid var(--rule); }
-.brand { display: inline-flex; align-items: center; height: 52px; font-size: 19px; letter-spacing: -0.04em; text-decoration: none; white-space: nowrap; }
-.brand sup { font-size: .5em; letter-spacing: 0; margin-left: 1px; align-self: flex-start; margin-top: 15px; }
-.brand-vpn { margin-left: 8px; font-size: 12px; letter-spacing: .08em; color: var(--ink-quiet); }
+/* Logo: text wordmark in the brand font, weight 500, normal tracking (Infinitum brand.css .wordmark). */
+.brand { display: inline-flex; align-items: center; height: 52px; font-size: 20px; font-weight: 500; letter-spacing: normal; color: var(--ink); text-decoration: none; white-space: nowrap; }
+.brand sup { font-size: .38em; font-weight: 400; letter-spacing: 0; margin-left: .08em; align-self: flex-start; margin-top: 16px; }
 .spacer { flex: 1; }
 .top-links { display: flex; align-items: center; gap: 22px; }
 .nav-link { position: relative; padding: 8px 0; font-size: 13px; color: var(--ink); text-decoration: none; white-space: nowrap; background: none; border: 0; }
 .nav-link::after, .app-link::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--ink); transform: scaleX(0); transition: transform .15s ease; }
 .nav-link:hover::after, .nav-link:focus-visible::after, .nav-link[aria-expanded="true"]::after { transform: scaleX(1); }
 .apps-menu { position: relative; }
+/* Cumulus://ID account bar (site/cumulus-bar.js) at the right end of the top bar. */
+.cumulus-bar { display: inline-flex; align-items: center; flex-shrink: 0; max-width: 100%; margin-left: 12px; }
 .apps-panel { position: absolute; top: 40px; right: -12px; z-index: 10; width: 300px; display: flex; flex-direction: column; padding: 8px; background: #fff; border: 1px solid var(--rule); border-radius: 4px; box-shadow: 0 8px 28px rgba(17, 24, 32, .12); }
 .menu-app { display: flex; flex-direction: column; gap: 1px; padding: 9px 12px; border-radius: 3px; text-decoration: none; }
 .menu-app:hover, .menu-app:focus-visible { background: var(--hover); }
@@ -64,7 +66,8 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6p
 .footer-link { color: var(--ink); text-decoration: none; font-size: 12px; }
 .footer-link:hover, .footer-link:focus-visible { text-decoration: underline; text-underline-offset: 3px; }
 @media (max-width: 560px) {
-  .topbar { padding-left: 12px; padding-right: 12px; gap: 6px; }
+  .topbar { padding-left: 12px; padding-right: 12px; gap: 6px; flex-wrap: wrap; }
+  .cumulus-bar { margin-left: auto; padding-bottom: 8px; }
   .top-links { gap: 16px; }
   .apps-panel { position: fixed; top: calc(52px + env(safe-area-inset-top, 0px)); left: 8px; right: 8px; width: auto; }
   .apps { gap: 2px 18px; }

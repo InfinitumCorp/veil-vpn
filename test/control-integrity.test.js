@@ -1,0 +1,217 @@
+// Money paths of the control API: payouts can be settled, and parallel requests cannot earn twice.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { randomBytes } from 'node:crypto';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+const dir = mkdtempSync(path.join(tmpdir(), 'veil-money-'));
+const ADMIN = 'test-admin-key-0123456789abcdef';
+Object.assign(process.env, {
+  NODE_ENV: 'development', TOKEN_SECRET: 'test-token-secret-0123456789abcdef', AGENT_SECRET: 'test-agent-secret-0123456789abcdef',
+  ADMIN_KEY: ADMIN, DB_PATH: path.join(dir, 'veil.db'), NODES_FILE: path.join(dir, 'nodes.json'), BILLING_ME_URL: '', TRUST_PROXY: '1',
+  INF512_MASTER_KEY: randomBytes(64).toString('hex'), CID_ISSUER: 'http://127.0.0.1:19702',
+});
+writeFileSync(process.env.NODES_FILE, JSON.stringify([{ id: 'a', city: 'A', country: 'A', flag: 'a', region: 'global', agentUrl: 'http://127.0.0.1:19703', proxy: { scheme: 'http', host: '127.0.0.1', port: 1 } },
+  { id: 'w', city: 'W', country: 'W', flag: 'w', region: 'global', agentUrl: 'http://127.0.0.1:19703', proxy: { scheme: 'http', host: '127.0.0.1', port: 1 }, wg: { endpoint: '127.0.0.1:51820', publicKey: 'A'.repeat(43) + '=' } }]));
+
+let server, db, control, issuer, agent, refuse = false, ip = 0;
+const told = new Map(); // public key -> address the node was given
+const call = async (p, { method = 'GET', body, token, admin, device } = {}) => {
+  ip++; // a fresh client address each time, so the per-address session limit stays out of the way
+  const r = await fetch(`http://127.0.0.1:19701${p}`, { method, body: body && JSON.stringify(body), headers: {
+    ...(token && { authorization: `Bearer ${token}` }), ...(admin && { authorization: `Bearer ${ADMIN}` }),
+    ...(device && { 'x-veil-device': device }), 'x-forwarded-for': `203.0.113.${ip % 250}`,
+  } });
+  return { status: r.status, body: await r.json() };
+};
+const session = async (cid) => (await call('/v1/session', { method: 'POST', body: cid ? { cid_token: `${cid}-0123456789012345678901234567` } : {} })).body.token;
+const sid = (token) => token.split('.')[0];
+const accrue = (token, day, veil) => db.prepare(`INSERT INTO payouts (sid, day, minutes, base_veil, pool_usd, pool_veil, status) VALUES (?, ?, 10, ?, 0, 0, 'accrued')`).run(sid(token), day, veil);
+
+before(async () => {
+  issuer = http.createServer((req, res) => res.end(JSON.stringify({ cid: req.headers.authorization.split(' ')[1].split('-')[0] })));
+  await new Promise((r) => issuer.listen(19702, '127.0.0.1', r));
+  agent = http.createServer((req, res) => {
+    let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => {
+      if (req.url === '/peers' && refuse) { res.writeHead(500); return res.end('{}'); }
+      if (req.url === '/peers') { const p = JSON.parse(b); told.set(p.publicKey, p.ip); }
+      res.end('{"ok":true}');
+    });
+  });
+  await new Promise((r) => agent.listen(19703, '127.0.0.1', r));
+  const c = await import('../control/server.js');
+  server = await c.start(19701);
+  db = c.db;
+  control = c.__control;
+});
+after(() => { server.close(); server.closeAllConnections(); issuer.close(); agent.close(); agent.closeAllConnections(); db.close(); rmSync(dir, { recursive: true, force: true }); });
+
+test('the settlement queue decrypts every claim: signed in, anonymous, and claimed more than once', async () => {
+  const WALLET_A = '7'.repeat(40), WALLET_B = '9'.repeat(40);
+  const phone = await session('alice'), laptop = await session('alice'), anon = await session();
+  const anon2 = await session();
+  for (const [t, w] of [[phone, WALLET_A], [anon, WALLET_B], [anon2, WALLET_B]]) {
+    assert.equal((await call('/v1/wallet', { method: 'POST', token: t, body: { address: w } })).status, 200);
+  }
+  accrue(phone, '2026-01-01', 1); accrue(laptop, '2026-01-02', 2); accrue(anon, '2026-01-01', 4); accrue(anon2, '2026-01-01', 8);
+  for (const t of [phone, anon, anon2]) assert.equal((await call('/v1/claim', { method: 'POST', token: t })).status, 200);
+  const q = await call('/admin/settlement-queue', { admin: true });
+  assert.equal(q.status, 200, JSON.stringify(q.body));
+  assert.deepEqual(q.body.queue.map((r) => [r.wallet, r.veil, r.epochs]).sort(), [[WALLET_A, 3, 2], [WALLET_B, 12, 2]]);
+});
+
+// Production talks to Postgres over a network, so requests interleave between queries. SQLite
+// answers at once; this adapter adds the gap.
+const slow = (fn) => new Promise((r) => setTimeout(r, 2)).then(fn);
+const slowDb = {
+  get: (q, ...v) => slow(() => db.prepare(q).get(...v)),
+  all: (q, ...v) => slow(() => db.prepare(q).all(...v)),
+  run: (q, ...v) => slow(() => ({ changes: Number(db.prepare(q).run(...v).changes) })),
+};
+const inParallel = (n, path, token, body, headers = {}) => Promise.all(Array.from({ length: n }, () => control.handle(slowDb, {
+  method: 'POST', path, query: new URLSearchParams(), ip: '198.51.100.9',
+  header: (k) => ({ authorization: `Bearer ${token}`, ...headers })[k],
+}, async () => body)));
+
+test('heartbeats sent at the same moment earn one minute', async () => {
+  const t = await session();
+  const headers = { 'x-veil-device': 'device-parallel-heartbeat' };
+  db.prepare('INSERT INTO conns (sid, node, mode, exp) VALUES (?, ?, ?, ?)').run(sid(t), 'a', 'proxy', Date.now() + 600_000);
+  const all = await inParallel(8, '/v1/heartbeat', t, { active: true }, headers);
+  assert.equal(all.filter(([, b]) => b.credited).length, 1);
+  assert.equal(db.prepare('SELECT minutes FROM usage WHERE sid = ?').get(sid(t)).minutes, 1);
+});
+
+test('the same ad event sent at the same moment counts once', async () => {
+  const t = await session();
+  const ad = (await call('/v1/ads')).body.id;
+  const all = await inParallel(8, '/v1/ads/event', t, { ad, kind: 'view' });
+  assert.equal(all.filter(([, b]) => b.counted).length, 1);
+  assert.equal(db.prepare('SELECT views FROM member_ads WHERE sid = ?').get(sid(t)).views, 1);
+});
+
+test('devices connecting at the same moment each get their own WireGuard address', async () => {
+  const tokens = [];
+  for (let i = 0; i < 6; i++) tokens.push(await session());
+  const all = await Promise.all(tokens.map((t, i) => control.handle(slowDb, {
+    method: 'POST', path: '/v1/connect', query: new URLSearchParams(), ip: '198.51.100.9',
+    header: (k) => ({ authorization: `Bearer ${t}` })[k],
+  }, async () => ({ server: 'w', mode: 'wireguard', publicKey: `${String.fromCharCode(65 + i).repeat(43)}=` }))));
+  assert.deepEqual(all.map(([code]) => code), Array(6).fill(200), JSON.stringify(all.map(([, b]) => b.error)));
+  assert.equal(new Set(all.map(([, b]) => b.wireguard.address)).size, 6);
+  // The node was told the same addresses the database holds.
+  for (const r of db.prepare('SELECT pubkey, ip FROM wg_peers').all()) assert.equal(told.get(r.pubkey), r.ip);
+});
+
+test('a node that refuses the peer does not leave its address reserved', async () => {
+  const t = await session();
+  const key = `${'z'.repeat(43)}=`;
+  refuse = true;
+  const r = await call('/v1/connect', { method: 'POST', token: t, body: { server: 'w', mode: 'wireguard', publicKey: key } });
+  refuse = false;
+  assert.equal(r.status, 502);
+  assert.equal(db.prepare('SELECT COUNT(*) AS c FROM wg_peers WHERE pubkey = ?').get(key).c, 0);
+  // Nor a "live" connection that heartbeats could earn on.
+  assert.equal(db.prepare('SELECT COUNT(*) AS c FROM conns WHERE sid = ?').get(sid(t)).c, 0);
+});
+
+const wgKey = (tag) => `${tag.padEnd(43, 'q')}=`;
+const wgConnect = (token, publicKey, extra = {}) => call('/v1/connect', { method: 'POST', token, body: { server: 'w', mode: 'wireguard', publicKey, ...extra } });
+const keysOf = (token) => db.prepare('SELECT pubkey FROM wg_peers WHERE sid = ?').all(sid(token)).map((r) => r.pubkey).sort();
+
+test('disconnecting removes this device\'s key and keeps set-ups made for other devices', async () => {
+  const t = await session();
+  assert.equal((await wgConnect(t, wgKey('own'))).status, 200);
+  assert.equal((await wgConnect(t, wgKey('router'), { manual: true })).status, 200);
+  assert.equal((await call('/v1/disconnect', { method: 'POST', token: t })).status, 200);
+  assert.deepEqual(keysOf(t), [wgKey('router')]);
+});
+
+test('one session cannot hold more than ten WireGuard keys; the one ending soonest makes room', async () => {
+  const t = await session();
+  assert.equal((await wgConnect(t, wgKey('app'))).status, 200);                      // 15 minutes
+  for (let i = 0; i < 12; i++) assert.equal((await wgConnect(t, wgKey(`file${i}x`), { manual: true })).status, 200); // 7 days
+  const keys = keysOf(t);
+  assert.equal(keys.length, 10);
+  assert.ok(!keys.includes(wgKey('app')) && keys.includes(wgKey('file11x')));
+  // Renewing a key it already holds evicts nothing.
+  assert.equal((await wgConnect(t, wgKey('file11x'), { manual: true })).status, 200);
+  assert.deepEqual(keysOf(t), keys);
+});
+
+test('housekeeping deletes leases that ended over a day ago and nothing else', async () => {
+  const t = await session();
+  for (const k of ['old', 'recent', 'unknown']) assert.equal((await wgConnect(t, wgKey(k), { manual: true })).status, 200);
+  const set = db.prepare('UPDATE wg_peers SET exp = ? WHERE pubkey = ?');
+  set.run(Date.now() - 2 * 86_400_000, wgKey('old'));
+  set.run(Date.now() - 3_600_000, wgKey('recent'));
+  set.run(0, wgKey('unknown'));
+  await control.purgeLeases(slowDb);
+  assert.deepEqual(keysOf(t), [wgKey('recent'), wgKey('unknown')].sort());
+});
+
+test('a request path that is not a valid URL gets an answer instead of stopping the server', async () => {
+  const net = await import('node:net');
+  const reply = await new Promise((resolve, reject) => {
+    const s = net.connect(19701, '127.0.0.1', () => s.write('GET // HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n'));
+    let b = ''; s.on('data', (d) => { b += d; }); s.on('end', () => resolve(b)); s.on('error', reject);
+  });
+  assert.match(reply, /^HTTP\/1\.1 400/);
+  assert.equal((await call('/healthz')).status, 200);
+});
+
+test('payouts voided by a ban drop out of the lifetime total', async () => {
+  const t = await session();
+  accrue(t, '2026-01-05', 5);
+  assert.equal((await call('/v1/me', { token: t })).body.lifetime, 5);
+  await call('/admin/fraud/ban', { method: 'POST', admin: true, body: { sid: sid(t) } });
+  const me = (await call('/v1/me', { token: t })).body;
+  assert.deepEqual([me.lifetime, me.claimable, me.pending], [0, 0, 0]);
+});
+
+test('one ad ticket counts one view, however often it is sent', async (ctx) => {
+  const t = await session();
+  const finish = async (ticket) => control.handle(slowDb, { method: 'POST', path: '/v1/pass/finish', query: new URLSearchParams(), ip: '198.51.100.10',
+    header: (k) => (k === 'authorization' ? `Bearer ${t}` : undefined) }, async () => ({ ticket }));
+  const { ticket } = (await call('/v1/pass/start', { method: 'POST', token: t })).body;
+  ctx.mock.timers.enable({ apis: ['Date'], now: Date.now() + 20_000 });
+  const views = () => db.prepare('SELECT COALESCE(SUM(views), 0) AS v FROM member_ads WHERE sid = ?').get(sid(t)).v;
+  assert.equal((await finish(ticket))[0], 200);
+  assert.equal(views(), 1);
+  ctx.mock.timers.tick(5 * 60_000);   // past the two-minute window that catches double taps
+  control.sweep();
+  const again = await finish(ticket);
+  assert.equal(again[0], 200);
+  assert.ok(again[1].pass);
+  assert.equal(views(), 1);
+});
+
+test('banning a session also voids what it had already claimed but not been paid', async () => {
+  const cheat = await session();
+  assert.equal((await call('/v1/wallet', { method: 'POST', token: cheat, body: { address: '5'.repeat(40) } })).status, 200);
+  accrue(cheat, '2026-02-01', 100);
+  assert.equal((await call('/v1/claim', { method: 'POST', token: cheat })).body.queued, 1);
+  const queued = async () => (await call('/admin/settlement-queue', { admin: true })).body.queue.some((r) => r.wallet === '5'.repeat(40));
+  assert.equal(await queued(), true);
+  assert.equal((await call('/admin/fraud/ban', { method: 'POST', admin: true, body: { sid: sid(cheat) } })).body.voided, 1);
+  assert.equal(await queued(), false);
+});
+
+test('a ban follows the device and the Cumulus ID into new sessions', async () => {
+  const beat = async (token, device) => {
+    await call('/v1/connect', { method: 'POST', token, device, body: { server: 'a' } });
+    return (await call('/v1/heartbeat', { method: 'POST', token, device, body: { active: true } })).body;
+  };
+  const first = await session('mallory');
+  assert.equal((await beat(first, 'mallory-phone-000001')).credited, true);
+  await call('/admin/fraud/ban', { method: 'POST', admin: true, body: { sid: sid(first) } });
+  // Same person on another device, and a signed-out session on the banned device.
+  assert.equal((await beat(await session('mallory'), 'mallory-laptop-00001')).reason, 'under_review');
+  assert.equal((await beat(await session(), 'mallory-phone-000001')).reason, 'under_review');
+  // Releasing the banned session lifts it.
+  await call('/admin/fraud/release', { method: 'POST', admin: true, body: { sid: sid(first) } });
+  assert.equal((await beat(await session('mallory'), 'mallory-tablet-00001')).credited, true);
+});

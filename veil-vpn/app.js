@@ -2,6 +2,7 @@
 //  - live: inside the browser extension, talks to the background worker and control server
 //  - demo: in a plain web page, where a site cannot route traffic, everything is simulated
 import { RATE_PER_MIN, MAX_MIN, MAX_DAY, REF_PRICE, TIERS, tierOf, split, memberShare } from './economics.js';
+import { bottomConnectLabel, connectTarget } from './connect-target.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -44,8 +45,21 @@ function demoBackend() {
       if (S.sec % 15 === 0) save();
     }
   };
+  const PASS_KEY = 'veil-vpn-demo-pass';
   return {
     mode: 'demo',
+    passStatus: async () => { let exp = 0; try { exp = Number(localStorage.getItem(PASS_KEY)) || 0; } catch { /* none */ } return { required: true, exp }; },
+    passStart: async () => {
+      const a = ADS[Math.floor(Math.random() * ADS.length)];
+      return { ad: { ...a, sponsor: 'Infinitum' }, seconds: 15, ticket: String(Date.now()), hours: 24 };
+    },
+    async passFinish(ticket) {
+      if (Date.now() - Number(ticket) < 14_000) throw new Error('ad_not_finished');
+      const exp = Date.now() + 24 * 3_600_000;
+      try { localStorage.setItem(PASS_KEY, String(exp)); } catch { /* storage unavailable */ }
+      S.views++; save();
+      return { exp };
+    },
     servers: async () => SERVERS,
     state: async () => conn,
     ip: (on) => `${on ? 185 : 203}.${oct(7)}.${oct(131)}.${oct(4099)}`,
@@ -90,6 +104,8 @@ function demoBackend() {
     async claim() { const n = S.pending; S.pending = 0; save(); return { queued: n > 0 ? 1 : 0 }; },
     setEarn(v) { earn = v; },
     async manual() { throw new Error('demo_manual'); },
+    // The demo is a simulation with nothing to sign in to; the app and the extension use Cumulus ID.
+    async account() { return { signedIn: true, demo: true }; },
   };
 }
 
@@ -116,7 +132,9 @@ const androidCall = (() => {
 })();
 
 function liveBackend() {
-  const call = ANDROID ? androidCall : extCall;
+  const raw = ANDROID ? androidCall : extCall;
+  // A session the server no longer accepts (signed out elsewhere, or made before Cumulus ID) shows sign-in.
+  const call = (type, payload) => raw(type, payload).catch((e) => { if (e.message === 'sign_in_required') signedOut(); throw e; });
   let myMinutes = 0;
   return {
     mode: ANDROID ? 'android' : 'extension',
@@ -131,11 +149,19 @@ function liveBackend() {
     revenue: () => call('revenue'),
     blocked: () => call('blocked'),
     ad: (region) => call('ad', { region }),
+    passStatus: () => call('passStatus'),
+    passStart: (region) => call('passStart', { region }),
+    passFinish: (ticket) => call('passFinish', { ticket }),
     adEvent: (ad, kind) => call('adEvent', { ad, kind }),
     setWallet: (address) => call('wallet', { address }),
     claim: () => call('claim'),
     setEarn: (v) => call('setting', { key: 'earn', value: v }),
     manual: (server, mode, publicKey) => call('manual', { server, mode, publicKey }),
+    // Cumulus ID: { signedIn, profile: { username, email } }. signIn opens Cumulus ID in the browser
+    // (a Custom Tab on Android, a tab next to the extension); create asks for its sign-up page.
+    account: () => raw('account'),
+    signIn: (create) => raw('signIn', { create: !!create }),
+    signOut: () => raw('signOut'),
   };
 }
 
@@ -144,7 +170,7 @@ if (EXT) document.documentElement.classList.add('ext');
 
 // ---------------------------------------------------------------- settings
 const SET_KEY = 'veil-vpn-settings';
-const DEFAULT_SET = { block: true, alerts: true, kill: true, tor: false, auto: false, earn: true, proto: 'wireguard', vless: false, shadowsocks: false, ws: false };
+const DEFAULT_SET = { block: true, geo: false, alerts: true, kill: true, tor: false, auto: false, earn: true, proto: 'wireguard', vless: false, shadowsocks: false, ws: false };
 // Protocols: the label in the status line and a one-line hint under the Settings row.
 const PROTOS = {
   wireguard: ['WireGuard', 'WireGuard: fastest, modern cryptography'],
@@ -175,12 +201,41 @@ const cc = (flag = '') => [...flag].map((c) => c.codePointAt(0) - 0x1f1e6).filte
 const plural = (n, w) => `${fmtInt(n)} ${w}${Math.round(n) === 1 ? '' : 's'}`;
 const pct = (w) => (!w ? '0%' : w < 1e-4 ? '<0.01%' : `${(w * 100).toPrecision(2)}%`);
 const toast = (msg) => { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2400); };
-const errText = (e) => ({ not_connected: 'Connect first', no_wallet: 'Link a FIRM Wallet first', bad_solana_address: 'That is not a valid Solana address', server_offline: 'That server is offline', tor_unavailable: 'This location has no Tor exit yet. Pick another, or turn Tor off', wallet_in_use: 'That wallet is linked to too many accounts', rate_limited: 'Too many attempts, try again shortly', ikev2_unavailable: 'This location has no IKEv2 yet. Pick another, or switch protocol', openvpn_unavailable: 'This location has no OpenVPN yet. Pick another', wireguard_unavailable: 'This location has no WireGuard yet. Pick another', vless_unavailable: 'This location has no VLESS yet. Pick another, or turn VLESS off', 'vless-ws_unavailable': 'This location has no VLESS over WebSocket yet. Turn WebSocket on at the server, or pick another', shadowsocks_unavailable: 'This location has no Shadowsocks yet. Pick another, or turn Shadowsocks off', 'shadowsocks-ws_unavailable': 'This location has no Shadowsocks over WebSocket yet. Turn WebSocket on at the server, or pick another', ikev2_needs_android_11: 'IKEv2 needs Android 11 or later', vpn_permission_denied: 'VPN permission was not given', demo_manual: 'Set-ups for other devices come from the app or the browser extension', webcrypto_x25519: 'This browser cannot make WireGuard keys. Update it, or pick OpenVPN' }[e.message] || `Something went wrong (${e.message})`);
+// One toast when a connect ends in an error, whether the call itself threw or the supervisor gave up later.
+function noteConnectError(code) {
+  if (!code) return;
+  const now = Date.now();
+  if (noteConnectError.code === code && now - noteConnectError.at < 4000) return;
+  noteConnectError.code = code;
+  noteConnectError.at = now;
+  toast(errText(new Error(code)));
+}
+const errText = (e) => ({ not_connected: 'Connect first', no_wallet: 'Link a FIRM Wallet first', bad_solana_address: 'That is not a valid Solana address', server_offline: 'That server is offline', tor_unavailable: 'This location has no Tor exit yet. Pick another, or turn Tor off', wallet_in_use: 'That wallet is linked to too many accounts', rate_limited: 'Too many attempts, try again shortly', ikev2_unavailable: 'This location has no IKEv2 yet. Pick another, or switch protocol', openvpn_unavailable: 'This location has no OpenVPN yet. Pick another', wireguard_unavailable: 'This location has no WireGuard yet. Pick another', vless_unavailable: 'This location has no VLESS yet. Pick another, or turn VLESS off', 'vless-ws_unavailable': 'This location has no VLESS over WebSocket yet. Turn WebSocket on at the server, or pick another', shadowsocks_unavailable: 'This location has no Shadowsocks yet. Pick another, or turn Shadowsocks off', 'shadowsocks-ws_unavailable': 'This location has no Shadowsocks over WebSocket yet. Turn WebSocket on at the server, or pick another', ikev2_needs_android_11: 'IKEv2 needs Android 11 or later', sign_in_required: 'Try again in a moment', no_server: 'Pick a location to connect', pass_required: 'Watch one short ad to unlock 24 hours of VEIL', ad_not_finished: 'Let the ad finish first', bad_ticket: 'That ad expired. Watch a new one', cid_unreachable: 'Cumulus ID could not be reached. Try again', cid_failed: 'Sign-in did not finish. Try again', cid_mismatch: 'That sign-in did not match. Try again', vpn_permission_denied: 'VPN permission was not given', handshake_timeout: 'Could not reach this server. Try again, or pick another location.', demo_manual: 'Set-ups for other devices come from the app or the browser extension', webcrypto_x25519: 'This browser cannot make WireGuard keys. Update it, or pick OpenVPN' }[e.message] || `Something went wrong (${e.message})`);
 
 // ---------------------------------------------------------------- state
 let servers = [], conn = { state: 'off', server: null, since: 0 }, selected = null;
+let locationPicked = false;   // true only after the user taps a location; the row alone is not a choice
+const SERVER_KEY = 'veil-vpn-server';
+function rememberedServer() {
+  let saved = null;
+  try { saved = localStorage.getItem(SERVER_KEY); } catch { /* ignore */ }
+  return (typeof conn.server === 'string' && conn.server) || saved || null;
+}
+function rememberServer(id) {
+  if (!id) return;
+  try { localStorage.setItem(SERVER_KEY, id); } catch { /* ignore */ }
+}
+function resolveServer() {
+  return connectTarget({ picked: locationPicked, selected, last: rememberedServer(), servers });
+}
 let down = 0, up = 0, statTimer = null;
 const srv = (id) => servers.find((s) => s.id === id) || servers[0];
+
+// ---------------------------------------------------------------- no sign-in
+// VEIL VPN needs no account. The app and the extension make an anonymous session on first use
+// (ControlApi.kt, extension/background.js) and every screen works without signing in.
+const gated = false;
+function signedOut() { /* the backend makes a fresh anonymous session on its next call */ }
 
 // ---------------------------------------------------------------- navigation
 const VIEWS = ['connect', 'servers', 'earn', 'revenue', 'settings'];
@@ -191,8 +246,10 @@ const route = () => {
   $$('[data-nav]').forEach((a) => (a.dataset.nav === v ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
   if (v === 'revenue') renderRevenue();
   if (v === 'earn') renderEarn();
+  if (v === 'servers' || v === 'connect') retryServers();
   window.scrollTo(0, 0);
 };
+let retryServers = () => {};   // set once the server list loader exists (below)
 addEventListener('hashchange', route);
 
 // ---------------------------------------------------------------- connect view
@@ -208,6 +265,17 @@ function paintConn() {
   $('#ip-line').textContent = ip ? `IP ${ip}${tor ? ' · via Tor' : ''}` : s === 'on' ? (tor ? 'Tunnel active · via Tor' : 'Tunnel active') : s === 'error' ? (ANDROID || SET.kill ? 'Traffic held' : 'Traffic direct') : 'Unprotected';
   paintShield(); paintNet();
   if (s !== 'on') { $('#st-time').textContent = '00:00:00'; $('#st-down').textContent = $('#st-up').textContent = EXT ? '—' : '0.0 MB'; }
+  paintBottomNav();
+}
+// The bottom Connect tab is navigation, not a second power button. Its label follows the tunnel
+// so it reads Connected once the VPN is up, and Connecting while that is in progress.
+function paintBottomNav() {
+  const label = bottomConnectLabel(conn.state);
+  for (const a of $$('.bottom a[data-nav="connect"]')) {
+    a.dataset.state = conn.state;
+    const span = a.querySelector('span');
+    if (span) span.textContent = label;
+  }
 }
 function paintStats() {
   if (conn.state !== 'on') return;
@@ -251,17 +319,28 @@ async function renderToday() {
   return m;
 }
 let attempt = 0;   // a cancelled connect must not repaint when its answer arrives late
-power.addEventListener('click', async () => {
+let connectFlight = 0;   // native state is still "off" for a moment after the tap
+power.addEventListener('click', async (e) => {
   const my = ++attempt;
   try {
     // Connected, reconnecting or still waiting for the first handshake: the button stops the tunnel.
     if (conn.state !== 'off') { conn = { state: 'off' }; paintConn(); conn = await api.disconnect(); down = up = 0; paintConn(); return; }
-    conn = { state: 'connecting', server: selected }; paintConn();
-    const next = await api.connect(selected);
-    if (my !== attempt) return;
-    conn = next; paintConn();
-    loadAd();
-  } catch (e) { if (my !== attempt) return; conn = { state: 'off' }; paintConn(); toast(errText(e)); }
+    if (!servers.length) await loadServers();
+    const id = resolveServer();
+    // No location chosen: resolveServer already reused the last connection, or a location on screen.
+    if (!id) return;
+    selected = id;
+    rememberServer(id);
+    renderLoc();
+    conn = { state: 'connecting', server: id }; paintConn();
+    connectFlight++;
+    try {
+      const next = await api.connect(id);
+      if (my !== attempt) return;
+      conn = next; paintConn();
+      loadAd();
+    } finally { connectFlight--; }
+  } catch (e) { if (my !== attempt) return; conn = { state: 'off' }; paintConn(); noteConnectError(e.message); if (e.message === 'pass_required') showGate(); }
 });
 $('#location-btn').addEventListener('click', () => { location.hash = 'servers'; });
 function renderLoc() {
@@ -276,16 +355,19 @@ function renderServers(q = '') {
   const list = servers.filter((s) => !q || `${s.city} ${s.country}`.toLowerCase().includes(q));
   $('#srv-count').textContent = String(servers.length);
   $('#srv-list').innerHTML = list.length ? list.map((s) => `<li><button type="button" data-id="${s.id}" aria-pressed="${s.id === selected}" ${s.online === false ? 'disabled' : ''}><span class="cc mono">${cc(s.flag)}</span><span>${s.city}<small>${s.country}${s.tor ? ' · Tor' : ''}${s.online === false ? ' · offline' : ''}</small></span><span class="load" title="Load ${s.load}%"><i style="width:${s.load}%"></i></span><span class="ping mono">${s.load}%</span></button></li>`).join('')
-    : '<li class="fine" style="padding:16px 0">No match.</li>';
+    : `<li class="fine" style="padding:16px 0">${servers.length ? 'No match.' : 'Loading locations…'}</li>`;
 }
 $('#srv-search').addEventListener('input', (e) => renderServers(e.target.value));
 $('#srv-list').addEventListener('click', async (e) => {
   const b = e.target.closest('button[data-id]'); if (!b) return;
   selected = b.dataset.id;
-  try { localStorage.setItem('veil-vpn-server', selected); } catch { /* ignore */ }
+  locationPicked = true;
+  rememberServer(selected);
   renderLoc(); renderServers($('#srv-search').value);
   location.hash = 'connect';
-  if (conn.state === 'on') { conn = await api.disconnect(); paintConn(); power.click(); }
+  // Connected, connecting or reconnecting: move to the new location. Without this a tunnel that is
+  // retrying keeps retrying the old one.
+  if (conn.state !== 'off') { attempt++; conn = await api.disconnect(); paintConn(); power.click(); }
 });
 
 // ---------------------------------------------------------------- ads
@@ -293,6 +375,10 @@ let currentAd = null;
 async function loadAd() {
   const a = await api.ad(srv(selected)?.region || 'global').catch(() => null);
   if (!a) return;
+  // VEIL Premium (server-side only): no ad at all.
+  $('.ad').hidden = !!a.premium;
+  if ($('#premium-row')) $('#premium-row').hidden = !a.premium;
+  if (a.premium) { currentAd = null; return; }
   currentAd = a;
   $('#ad-body').innerHTML = `<span class="ad-logo">${a.mark}</span><p><strong>${a.title}</strong>${a.body}</p>`;
   if (conn.state === 'on' && document.visibilityState === 'visible') api.adEvent(a.id, 'view').catch(() => {});
@@ -303,6 +389,61 @@ $('#ad-body').addEventListener('click', () => {
   if (currentAd.url) window.open(currentAd.url, '_blank', 'noopener');
 });
 setInterval(loadAd, 30_000);
+
+// ---------------------------------------------------------------- start-up ad gate
+// VEIL VPN is free with no sign-in: one curated ad on start-up unlocks 24 hours. The server signs a
+// ticket when the ad starts and gives the pass only after the ad has run its full time.
+let gateOpen = false;
+async function showGate() {
+  if (gateOpen) return;
+  gateOpen = true;
+  const gate = $('#gate'), go = $('#gate-go'), label = $('#gate-label'), fill = $('#gate-fill');
+  gate.hidden = false; go.disabled = true; label.textContent = 'Loading…'; fill.style.width = '0%';
+  let t;
+  for (let wait = 2000; ; wait = Math.min(wait * 2, 30_000)) {
+    try { t = await api.passStart(srv(selected)?.region || 'global'); break; }
+    catch { label.textContent = 'Offline. Retrying…'; await new Promise((r) => setTimeout(r, wait)); }
+  }
+  const a = t.ad || {};
+  $('#gate-mark').textContent = a.mark || '';
+  $('#gate-title').textContent = a.title || '';
+  $('#gate-body').textContent = a.body || '';
+  $('#gate-sponsor').textContent = a.sponsor ? `Sponsored by ${a.sponsor}` : 'Sponsored';
+  const link = $('#gate-ad');
+  if (a.url && /^https:\/\//.test(a.url)) link.href = a.url; else link.removeAttribute('href');
+  link.onclick = () => { if (a.id) api.adEvent(a.id, 'click').catch(() => {}); };
+  const start = Date.now(), ms = (t.seconds || 15) * 1000;
+  await new Promise((done) => {
+    const tick = () => {
+      const left = Math.max(0, ms - (Date.now() - start));
+      fill.style.width = `${Math.min(100, (1 - left / ms) * 100)}%`;
+      if (left > 0) { label.textContent = `Free access in ${Math.ceil(left / 1000)} s`; return setTimeout(tick, 250); }
+      done();
+    };
+    tick();
+  });
+  label.textContent = `Continue, free for ${t.hours || 24} hours`; go.disabled = false;
+  await new Promise((done) => {
+    go.onclick = async () => {
+      go.disabled = true; label.textContent = 'Unlocking…';
+      try { await api.passFinish(t.ticket); done(); }
+      catch (e) {
+        if (e.message === 'ad_not_finished') setTimeout(() => go.onclick(), 1500);
+        else if (e.message === 'bad_ticket') { gate.hidden = true; gateOpen = false; showGate(); }
+        else { toast(errText(e)); go.disabled = false; label.textContent = 'Try again'; }
+      }
+    };
+  });
+  gate.hidden = true; gateOpen = false;
+  toast(`VEIL is unlocked for ${t.hours || 24} hours`);
+}
+// The gate goes up before home whenever no valid pass is known, not after a failed Connect. A first
+// launch with no network (screen locked, slow API) shows it too: the gate retries until the API answers.
+async function checkPass() {
+  const p = await api.passStatus().catch(() => null);
+  if (p && p.required === false) return;
+  if (!(p?.exp > Date.now() + 60_000)) showGate();
+}
 
 // ---------------------------------------------------------------- earn view
 // Why the server stopped crediting minutes (fraud protection), in plain words.
@@ -399,8 +540,8 @@ $$('[data-set]').forEach((el) => {
     if (k === 'vless' || k === 'shadowsocks' || k === 'ws') paintDevices();
     // Tor and tracker blocking are set per connection: the app reconnects to apply them.
     if (k === 'block') paintShield();
-    if ((k === 'tor' || k === 'block') && conn.state === 'on') {
-      toast(k === 'block' ? (SET.block ? 'Tracker blocking on' : 'Tracker blocking off') : SET.tor ? 'Reconnecting through Tor' : 'Leaving Tor');
+    if ((k === 'tor' || k === 'block' || k === 'geo') && conn.state === 'on') {
+      toast(k === 'block' ? (SET.block ? 'Tracker blocking on' : 'Tracker blocking off') : k === 'geo' ? (SET.geo ? 'Geo routing on' : 'Geo routing off') : SET.tor ? 'Reconnecting through Tor' : 'Leaving Tor');
       if (LIVE) setTimeout(async () => { try { conn = await api.state(); paintConn(); } catch { /* next poll */ } }, 2500);
       else paintConn();
     }
@@ -503,28 +644,55 @@ $('#dev-get').addEventListener('click', async () => {
   } catch (e) { toast(errText(e)); }
   finally { btn.disabled = false; }
 });
-api.setEarn(SET.earn);
-try {
-  servers = await api.servers();
-  conn = await api.state();
-  let saved = null; try { saved = localStorage.getItem('veil-vpn-server'); } catch { /* ignore */ }
-  selected = conn.server || (servers.some((s) => s.id === saved) ? saved : servers[0]?.id);
-} catch (e) { toast('Offline'); }
-renderLoc(); renderServers(); paintConn(); renderToday(); loadAd(); route();
+if (!gated) api.setEarn(SET.earn);
+renderServers(); // show "Loading locations…" right away; the first state call can be slow on a fresh install
+if (!gated) try { conn = await api.state(); } catch { /* keep the default */ }
+// On slow or filtered networks the first request can time out, so keep retrying (2 s, 4 s, 8 s ... up to 30 s)
+// until the list arrives, instead of staying on an empty Locations screen.
+let serversTry = 0, serversTimer = null, serversFlight = null;
+async function loadServers() {
+  if (serversFlight) return serversFlight;
+  clearTimeout(serversTimer);
+  serversFlight = (async () => {
+    try {
+      const list = await api.servers();
+      if (!Array.isArray(list) || !list.length) throw new Error('empty');
+      servers = list; serversTry = 0;
+      const next = resolveServer();
+      if (next) selected = next;
+      renderLoc(); renderServers($('#srv-search').value); loadAd();
+    } catch {
+      if (serversTry === 0) toast('Offline. Retrying.');
+      serversTimer = setTimeout(loadServers, Math.min(30_000, 2000 * 2 ** serversTry++));
+    } finally { serversFlight = null; }
+  })();
+  return serversFlight;
+}
+retryServers = () => { if (!servers.length) loadServers(); };
+checkPass();
+await loadServers(); renderLoc(); renderServers(); paintConn(); if (!gated) renderToday(); loadAd(); route();
 statTimer = setInterval(async () => {
+  if (gated) return;
   if (LIVE) {
     const s = await api.state().catch(() => null);
     if (s) {
-      const changed = s.state !== conn.state || JSON.stringify(s.network) !== JSON.stringify(conn.network);
-      conn = s; if (changed) paintConn();
+      // Before the service publishes "connecting", an "off" with no error is the idle state, not a failure.
+      if (ANDROID && connectFlight && s.state === 'off' && !s.error) { /* keep the Connecting just shown */ }
+      else {
+        // The supervisor gave up after connect() had already returned (the handshake wait is longer than that call).
+        if (ANDROID && conn.state === 'connecting' && s.state === 'off' && s.error) { noteConnectError(s.error); if (s.error === 'pass_required') showGate(); }
+        const changed = s.state !== conn.state || JSON.stringify(s.network) !== JSON.stringify(conn.network);
+        conn = s; if (changed) paintConn();
+      }
     }
   }
   paintStats();
 }, 1000);
 setInterval(() => {
+  if (gated) return;
   renderToday(); renderBlocked();
   if (!$('#view-revenue').hidden) renderRevenue();
   if (!$('#view-earn').hidden) renderEarn();
 }, LIVE ? 10_000 : 2000);
-if (SET.auto && conn.state === 'off' && !LIVE) power.click();
+if (SET.auto && conn.state === 'off' && !LIVE && !gated) power.click();
 if ('serviceWorker' in navigator && !LIVE && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});

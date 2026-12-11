@@ -1,7 +1,12 @@
 // VEIL</>™ control API, independent of the runtime and the database.
-// Issues anonymous sessions, hands out short-lived VPN credentials, counts rewarded minutes,
+// Issues sessions tied to a Cumulus ID, hands out short-lived VPN credentials, counts rewarded minutes,
 // records ad events and revenue, and closes daily community-pool epochs on an internal ledger.
 // It never receives or stores the sites users visit, DNS queries, or client IP addresses.
+//
+// Sign-in: people sign in with Cumulus ID (id.cumuluscloud.app, or the mirror in CID_ISSUER). The app
+// sends the CID access token once, to POST /v1/session; the server checks it at the issuer's
+// /api/id/userinfo and stores only a keyed hash of the CID (sessions.account). Every device the
+// person signs in on gets its own session token, and all of them share one earning account.
 //
 // Runs in two places with the same rules:
 //   control/server.js            Node.js + SQLite (local development, tests, self-hosting)
@@ -13,10 +18,12 @@
 //
 // Request `req`: { method, path, query: URLSearchParams, header(name), ip }. `ip` is used only as an
 // in-memory rate-limit key and for the daily-keyed network hash in fraud.js; it is never stored.
-import { randomBytes, createHash, createHmac } from 'node:crypto';
-import { sign } from '../shared/token.js';
+import { randomBytes, randomInt, createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { sign, verify } from '../shared/token.js';
+import { networkOf } from '../shared/ip.js';
 import { modesOf, clientBundle, serviceBlocks, PROXY_MODES, responseKey, issues } from '../shared/proxyproto.js';
 import { createFraud } from './fraud.js';
+import { createAtRest } from './atrest.js';
 import { RATE_PER_MIN, MAX_MIN, REF_PRICE, split, memberShare } from '../shared/economics.js';
 
 export class HttpError extends Error { constructor(code, msg) { super(msg); this.code = code; } }
@@ -24,6 +31,8 @@ const fail = (code, msg) => { throw new HttpError(code, msg); };
 export const day = (t = Date.now()) => new Date(t).toISOString().slice(0, 10);
 const hash = (s) => createHash('sha256').update(s).digest('hex');
 const num = (v) => Number(v ?? 0);
+// Compares secrets in constant time, so response timing says nothing about how much matched.
+const sameSecret = (a, b) => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
 
 export const CORS = {
   'access-control-allow-origin': '*',
@@ -39,8 +48,21 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
   const CPC_USD = Number(env('CPC_USD', 0.10));  // estimated revenue per click
   const TOKEN_TTL = Number(env('TOKEN_TTL_MS', 15 * 60_000));
   const MANUAL_TTL = Number(env('MANUAL_TTL_MS', 7 * 86_400_000));
-  const MODES = ['proxy', 'wireguard', 'ikev2', 'openvpn', ...PROXY_MODES];
+  // WireGuard keys one session may hold at once (this device plus set-ups for others). Without a
+  // limit, one session can register new keys until a server runs out of tunnel addresses.
+  const MAX_PEERS = Math.max(1, Number(env('MAX_PEERS_PER_SESSION', 10)));
+  // Countries whose networks block plain WireGuard; apps there start on AmneziaWG.
+  const OBFUSCATE = new Set(String(env('OBFUSCATE_COUNTRIES', 'RU,BY,IR,CN,TM')).split(',').map((x) => x.trim().toUpperCase()).filter(Boolean));
+  const MODES = ['proxy', 'wireguard', 'amneziawg', 'ikev2', 'openvpn', ...PROXY_MODES];
   const DEV = env('NODE_ENV', 'development') !== 'production';
+  // Cumulus ID. CID_ISSUER may point at a mirror (e.g. one reachable from Russia without a VPN).
+  const CID_ISSUER = String(env('CID_ISSUER', 'https://id.cumuluscloud.app')).replace(/\/+$/, '');
+  // Anyone may use VEIL VPN without signing in: sessions without a Cumulus ID are allowed unless
+  // CID_REQUIRED=1 is set. Signing in with Cumulus ID stays optional (it ties devices to one person).
+  const CID_REQUIRED = env('CID_REQUIRED', '0') === '1';
+  // VEIL Premium (no ads) is sold on the Cumulus billing hub, which reports what a CID pays for.
+  // Set BILLING_ME_URL to '' to turn Premium checks off.
+  const BILLING_ME_URL = String(env('BILLING_ME_URL', 'https://mail.cumuluscloud.app/api/billing/me'));
   for (const [k, v] of Object.entries({ TOKEN_SECRET, AGENT_SECRET, ADMIN_KEY })) {
     if (v.length < 24) throw new Error(`${k} must be set to at least 24 characters`);
   }
@@ -51,18 +73,29 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     if (bad.length) throw new Error(`node ${n.id || '?'}: ${bad.join('; ')}`);
   }
   const ADS = ads;
+  // Free access, paid for by ads: watching one curated ad at start-up unlocks 24 hours. The server times
+  // the ad itself (a signed ticket at the start, a signed pass only once PASS_AD_SECONDS have gone by),
+  // and /v1/connect refuses a session without a current pass. Off by default in local development.
+  const PASS_REQUIRED = env('PASS_REQUIRED', DEV ? '0' : '1') === '1';
+  const PASS_AD_MS = Math.max(1, Number(env('PASS_AD_SECONDS', '15'))) * 1000;
+  const PASS_MS = Math.max(1, Number(env('PASS_HOURS', '24'))) * 3_600_000;
   const fraud = createFraud({ secret: TOKEN_SECRET, maxMinutes: MAX_MIN, env });
+  // inf512-v1 at-rest encryption (wallets). Without INF512_MASTER_KEY this is a pass-through
+  // and behaviour is exactly what it was before -- see SECURITY-ENCRYPTION.md.
+  const atrest = createAtRest({ env });
 
   // ---------- memory-only state (per process / per Worker isolate) ----------
   const health = new Map(NODES.map((n) => [n.id, { up: false, load: 0, checked: 0 }]));
   const buckets = new Map();  // rate limits; client IPs are only transient keys
   const hold = new Map();     // sid -> reason the last minute was not credited
   const adSeen = new Map();   // `${sid}:${ad}:${kind}` -> ms, dedupes repeated events
+  const usedTickets = new Map(); // ad ticket -> when it expires; each pays for one view
   let swept = Date.now();
   function sweep(now = Date.now()) {
     swept = now;
     for (const [k, b] of buckets) if (now - b.t > 3_600_000) buckets.delete(k);
     for (const [k, t] of adSeen) if (now - t > 120_000) adSeen.delete(k);
+    for (const [k, exp] of usedTickets) if (exp <= now) usedTickets.delete(k);
     if (hold.size > 50_000) hold.clear();
   }
   const limit = (key, max, windowMs) => {
@@ -75,9 +108,9 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
   async function agent(node, method, path, body) {
     const r = await fetchFn(new URL(path, node.agentUrl), {
       method, headers: { authorization: `Bearer ${AGENT_SECRET}`, 'content-type': 'application/json' },
-      body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(5000),
+      body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(Number(env('AGENT_TIMEOUT_MS', 5000))),
     });
-    if (!r.ok) throw new Error(`agent ${node.id} ${path} ${r.status}`);
+    if (!r.ok) throw new Error(`agent ${node.id} ${path} ${r.status} ${(await r.text()).slice(0, 80)}`);
     return r.json();
   }
   async function pollHealth() {
@@ -104,18 +137,111 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
   async function auth(db, req) {
     const m = /^Bearer ([A-Za-z0-9_-]{16,64})\.([A-Za-z0-9_-]{32,64})$/.exec(req.header('authorization') || '');
     if (!m) fail(401, 'unauthorized');
-    const s = await db.get('SELECT id, key_hash, wallet, device_hash FROM sessions WHERE id = ?', m[1]);
-    if (!s || s.key_hash !== hash(m[2])) fail(401, 'unauthorized');
+    const s = await db.get('SELECT id, key_hash, wallet, wallet_tag, device_hash, account, premium_until FROM sessions WHERE id = ?', m[1]);
+    if (!s || !sameSecret(s.key_hash, hash(m[2]))) fail(401, 'unauthorized');
+    if (CID_REQUIRED && !s.account) fail(401, 'sign_in_required');
     await fraud.observe(db, req, s);
     return s;
   }
-  const admin = (req) => { if ((req.header('authorization') || '') !== `Bearer ${ADMIN_KEY}`) fail(401, 'unauthorized'); };
+  // Until when this CID has VEIL Premium (ms since epoch), asked of the billing hub with the same
+  // CID token. 0: no Premium. null: the hub gave no answer, which is not the same as "cancelled".
+  // Sign-in never fails because of billing.
+  async function premiumUntil(token) {
+    if (!BILLING_ME_URL) return 0;
+    try {
+      const r = await fetchFn(BILLING_ME_URL, { headers: { authorization: `Bearer ${token}`, accept: 'application/json' }, signal: AbortSignal.timeout(5000) });
+      if (!r.ok) { log.warn?.('premium check failed', r.status); return null; }
+      const b = await r.json();
+      const p = (Array.isArray(b?.products) ? b.products : [])
+        .find((x) => x?.product === 'veil' && x.plan === 'veil_premium' && ['active', 'trialing'].includes(x.status));
+      if (!p) return 0;
+      const end = Date.parse(p.renews);
+      // Three days of grace past the period end, so a renewal that is a little late never shows ads.
+      return (Number.isFinite(end) ? end : Date.now() + 31 * 86_400_000) + 3 * 86_400_000;
+    } catch (e) {
+      log.warn?.('premium check failed', e?.message);
+      return null;
+    }
+  }
+  const isPremium = (s) => num(s?.premium_until) > Date.now();
+
+  // The person behind a Cumulus ID token, asked of the issuer itself. Returns a keyed hash of the CID:
+  // the raw CID, name and email are not stored here.
+  async function cidAccount(token) {
+    if (typeof token !== 'string' || !/^[A-Za-z0-9_.-]{20,8000}$/.test(token)) fail(401, 'sign_in_required');
+    let r;
+    try {
+      r = await fetchFn(`${CID_ISSUER}/api/id/userinfo`, { headers: { authorization: `Bearer ${token}`, accept: 'application/json' }, signal: AbortSignal.timeout(8000) });
+    } catch { fail(503, 'cid_unreachable'); }
+    if (r.status === 401 || r.status === 403) fail(401, 'sign_in_required');
+    if (!r.ok) fail(503, 'cid_unreachable');
+    const p = await r.json().catch(() => ({}));
+    const cid = typeof p.cid === 'string' ? p.cid : typeof p.sub === 'string' ? p.sub : '';
+    if (!cid || cid.length > 200) fail(401, 'sign_in_required');
+    return createHmac('sha256', TOKEN_SECRET).update(`cid|${cid}`).digest('base64url').slice(0, 32);
+  }
+  // SQL that selects every session of this person (all their signed-in devices), or just this one.
+  const mine = (s) => (s.account ? ['sid IN (SELECT id FROM sessions WHERE account = ?)', s.account] : ['sid = ?', s.id]);
+
+  const admin = (req) => { if (!sameSecret(req.header('authorization') || '', `Bearer ${ADMIN_KEY}`)) fail(401, 'unauthorized'); };
 
   // ---------- domain ----------
-  async function nextWgIp(db, nodeId) {
+  // WireGuard peers get 10.66.0.0/16 (wg0); AmneziaWG peers 10.70.0.0/16 (awg0). 10.67-10.69 are IKEv2 / OpenVPN.
+  const WG_NET = { wireguard: '10.66', amneziawg: '10.70' };
+  // The `skip`-th free address on the node (0 = the lowest).
+  async function nextWgIp(db, nodeId, net, skip = 0) {
     const used = new Set((await db.all('SELECT ip FROM wg_peers WHERE node = ?', nodeId)).map((r) => String(r.ip)));
-    for (let i = 2; i < 65_000; i++) { const ip = `10.66.${i >> 8}.${i & 255}`; if (!used.has(ip)) return ip; }
+    for (let i = 2; i < 65_000; i++) { const ip = `${net}.${i >> 8}.${i & 255}`; if (!used.has(ip) && skip-- <= 0) return ip; }
     fail(503, 'server_full');
+  }
+  // Whether wg_peers has `exp` and `manual`. The API can be deployed before the database migration
+  // that adds them; until then VPN connections keep working, without the cap and the clean-up.
+  let leaseColumns = false;
+  async function hasLeases(db) {
+    if (leaseColumns) return true;
+    try { await db.get('SELECT exp, manual FROM wg_peers LIMIT 1'); return (leaseColumns = true); }
+    catch (e) {
+      if (!/column/i.test(e.message)) throw e;
+      log.error('wg_peers has no lease columns: apply supabase/migrations/20261211_veil_peer_leases.sql');
+      return false;
+    }
+  }
+  // `peer` is { pubkey, sid, node, ip, exp, manual }; manual: a 7-day set-up for another device.
+  const savePeer = async (db, p) => ((await hasLeases(db))
+    ? db.run(`INSERT INTO wg_peers (pubkey, sid, node, ip, exp, manual) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT (pubkey) DO UPDATE SET node = excluded.node, ip = excluded.ip, sid = excluded.sid, exp = excluded.exp, manual = excluded.manual`,
+      p.pubkey, p.sid, p.node, p.ip, p.exp, p.manual)
+    : db.run(`INSERT INTO wg_peers (pubkey, sid, node, ip) VALUES (?, ?, ?, ?)
+        ON CONFLICT (pubkey) DO UPDATE SET node = excluded.node, ip = excluded.ip, sid = excluded.sid`, p.pubkey, p.sid, p.node, p.ip));
+  // Tells the node to forget a key, then forgets it here. A node that cannot be reached drops
+  // the key by itself when its lease runs out.
+  async function dropPeer(db, p) {
+    const n = NODES.find((x) => x.id === p.node);
+    if (n) await agent(n, 'POST', '/peers/remove', { publicKey: p.pubkey, ip: String(p.ip) }).catch(() => {});
+    await db.run('DELETE FROM wg_peers WHERE pubkey = ?', p.pubkey);
+  }
+  // Makes room for `pubkey` when the session is at its limit: the leases ending soonest go first.
+  async function trimPeers(db, sid, pubkey) {
+    if (!(await hasLeases(db))) return;
+    const others = await db.all('SELECT pubkey, node, ip FROM wg_peers WHERE sid = ? AND pubkey != ? ORDER BY exp', sid, pubkey);
+    for (const p of others.slice(0, Math.max(0, others.length - MAX_PEERS + 1))) await dropPeer(db, p);
+  }
+  // Housekeeping: rows whose lease ended over a day ago (the node removed the key long before).
+  // exp 0 means the row predates leases and its end is unknown.
+  async function purgeLeases(db, now = Date.now()) {
+    const before = now - 86_400_000;
+    const peers = (await hasLeases(db)) ? (await db.run('DELETE FROM wg_peers WHERE exp > 0 AND exp < ?', before)).changes : 0;
+    const conns = (await db.run('DELETE FROM conns WHERE exp < ?', before)).changes;
+    return { peers, conns };
+  }
+  // Takes an address for this key before the node hears about it. UNIQUE (node, ip) settles a tie
+  // between devices connecting at once; the loser picks again, spread out so they stop colliding.
+  async function reserveWgIp(db, peer, net, keep) {
+    for (let attempt = 0; ; attempt++) {
+      const ip = (attempt === 0 && keep) || await nextWgIp(db, peer.node, net, attempt && randomInt(8 * attempt));
+      try { await savePeer(db, { ...peer, ip }); return ip; }
+      catch (e) { if (attempt >= 8 || !/unique|duplicate key/i.test(e.message)) throw e; }
+    }
   }
 
   // IKEv2 (EAP-MSCHAPv2) and OpenVPN logins. Derived from the session, so they stay the same across
@@ -140,17 +266,35 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
   };
 
   async function me(db, s) {
-    const t = await today(db, s.id);
-    const acc = num((await db.get(`SELECT COALESCE(SUM(base_veil + pool_veil), 0) AS v FROM payouts WHERE sid = ? AND status = 'accrued'`, s.id)).v);
-    const life = num((await db.get('SELECT COALESCE(SUM(base_veil + pool_veil), 0) AS v FROM payouts WHERE sid = ?', s.id)).v);
+    const [scope, key] = mine(s);
+    // Today's minutes and the payouts of every device signed in with this Cumulus ID.
+    const minutes = num((await db.get(`SELECT COALESCE(SUM(minutes), 0) AS m FROM usage WHERE ${scope} AND day = ?`, key, day())).m);
+    const t = { minutes: Math.min(minutes, MAX_MIN) };
+    const acc = num((await db.get(`SELECT COALESCE(SUM(base_veil + pool_veil), 0) AS v FROM payouts WHERE ${scope} AND status = 'accrued'`, key)).v);
+    const life = num((await db.get(`SELECT COALESCE(SUM(base_veil + pool_veil), 0) AS v FROM payouts WHERE ${scope} AND status != 'void'`, key)).v);
     const base = t.minutes * RATE_PER_MIN;
     const c = await db.get('SELECT node, mode, exp FROM conns WHERE sid = ?', s.id);
+    // The stored wallet is an inf512-v1 envelope when a master key is set; the member sees the address.
+    const wallet = s.wallet ? atrest.openWallet(s.id, s.wallet) : null;
     return {
       today: { minutes: t.minutes, maxMinutes: MAX_MIN, veil: base },
-      pending: base + acc, claimable: acc, lifetime: life + base, wallet: s.wallet ?? null,
+      pending: base + acc, claimable: acc, lifetime: life + base, wallet: wallet ?? null,
       connection: c && num(c.exp) > Date.now() ? { node: c.node, mode: c.mode, exp: num(c.exp) } : null,
       hold: hold.get(s.id) || null,
+      signedIn: !!s.account,
+      premium: isPremium(s),
     };
+  }
+
+  // The address in a queued payout. /v1/claim binds it to the Cumulus ID account when there is
+  // one, otherwise to the session. A row that cannot be opened must not hide the rest of the queue.
+  function openClaim({ sid, wallet, account }) {
+    for (const scope of [account, sid]) {
+      if (!scope) continue;
+      try { return atrest.openPayout(scope, wallet); } catch { /* bound to the other id */ }
+    }
+    log.error(`payout wallet for session ${sid} could not be decrypted`);
+    return null;
   }
 
   async function poolStats(db, d = day()) {
@@ -181,22 +325,118 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     return { ...p, paidMembers: rows.length, heldMembers: rows.filter((r) => r.held).length, cappedMinutes: p.minutes - total };
   }
 
+  // ---------- ads and the 24-hour pass ----------
+  // Contextual ads: chosen by the server's region only, never by user profile.
+  const pickAd = (region) => {
+    const pool = ADS.filter((a) => a.regions.includes(region) || a.regions.includes('global'));
+    return (pool.length ? pool : ADS)[Math.floor(Math.random() * (pool.length || ADS.length))];
+  };
+  const publicAd = (a) => ({ id: a.id, mark: a.mark, title: a.title, body: a.body, url: a.url, sponsor: a.sponsor });
+  async function countAd(db, s, a, kind) {
+    const k = `${s.id}:${a.id}:${kind}`;
+    if (adSeen.has(k)) return { counted: false };
+    adSeen.set(k, Date.now()); // claimed before the first await, so a parallel copy sees it
+    const d = day();
+    const blocked = await fraud.adBlock(db, s, kind, d).catch((e) => { adSeen.delete(k); throw e; });
+    if (blocked) { adSeen.delete(k); return { counted: false, reason: blocked }; }
+    const v = kind === 'view' ? 1 : 0, c = kind === 'click' ? 1 : 0;
+    const usd = kind === 'view' ? CPM_USD / 1000 : CPC_USD;
+    await db.run(`INSERT INTO ad_stats (day, ad, views, clicks) VALUES (?, ?, ?, ?)
+      ON CONFLICT (day, ad) DO UPDATE SET views = ad_stats.views + excluded.views, clicks = ad_stats.clicks + excluded.clicks`, d, a.id, v, c);
+    await db.run(`INSERT INTO revenue (day, estimated_usd) VALUES (?, ?)
+      ON CONFLICT (day) DO UPDATE SET estimated_usd = revenue.estimated_usd + excluded.estimated_usd`, d, usd);
+    // Per-member count only (no ad or site detail), so members can see the revenue they helped generate.
+    await db.run(`INSERT INTO member_ads (sid, day, views, clicks, usd) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT (sid, day) DO UPDATE SET views = member_ads.views + excluded.views, clicks = member_ads.clicks + excluded.clicks, usd = member_ads.usd + excluded.usd`,
+      s.id, d, v, c, usd);
+    return { counted: true };
+  }
+  // A pass is good only for the session it was earned on, and only until it expires.
+  const validPass = (s, pass) => {
+    const p = verify(typeof pass === 'string' ? pass : '', TOKEN_SECRET);
+    return p && p.typ === 'pass' && p.sid === hash(s.id).slice(0, 16) ? p : null;
+  };
+
   // ---------- routes ----------
   const routes = {
     'GET /healthz': () => ({ ok: true }),
 
-    'POST /v1/session': async (db, req) => {
-      limit(`s:${req.ip}`, 10, 3_600_000);
+    // { cid_token } is an optional Cumulus ID access token. Without one the session is anonymous
+    // (refused only when CID_REQUIRED=1).
+    'POST /v1/session': async (db, req, body) => {
+      // One IPv6 customer holds a whole /64 of addresses, so that is what gets the limit.
+      limit(`s:${String(req.ip).includes(':') ? networkOf(req.ip, 4) : req.ip}`, 10, 3_600_000);
+      const cidToken = body.cid_token ?? null;
+      if (cidToken == null && CID_REQUIRED) fail(401, 'sign_in_required');
+      const account = cidToken == null ? null : await cidAccount(cidToken);
+      const checked = account ? await premiumUntil(cidToken) : 0;
+      // No answer from the billing hub: keep what this person's other devices already have.
+      const premium = checked ?? num((await db.get('SELECT MAX(premium_until) AS p FROM sessions WHERE account = ?', account))?.p);
       const id = randomBytes(12).toString('base64url'); const key = randomBytes(24).toString('base64url');
-      await db.run('INSERT INTO sessions (id, key_hash, created) VALUES (?, ?, ?)', id, hash(key), day());
+      await db.run('INSERT INTO sessions (id, key_hash, created, account, premium_until) VALUES (?, ?, ?, ?, ?)', id, hash(key), day(), account, premium);
+      // Signing in again after buying (or cancelling) Premium updates every device of this person.
+      if (account && checked !== null) await db.run('UPDATE sessions SET premium_until = ? WHERE account = ?', premium, account);
+      // A wallet already linked on another of this person's devices applies here too: copy the
+      // lookup tag for matching and store a fresh envelope bound to THIS session id.
+      const w = account && await db.get('SELECT wallet_tag FROM sessions WHERE account = ? AND wallet IS NOT NULL LIMIT 1', account);
+      if (w && w.wallet_tag != null) {
+        // Re-seal under the new sid via any sibling session's plaintext view is impossible here
+        // without the address; instead read the oldest envelope and re-bind it.
+        const src = await db.get('SELECT id, wallet FROM sessions WHERE account = ? AND wallet IS NOT NULL ORDER BY created LIMIT 1', account);
+        if (src?.wallet) {
+          const addr = atrest.openWallet(src.id, src.wallet);
+          await db.run('UPDATE sessions SET wallet = ?, wallet_tag = ? WHERE id = ?', atrest.sealWallet(id, addr), w.wallet_tag, id);
+        }
+      }
       await fraud.observe(db, req, { id, device_hash: null });
-      return { token: `${id}.${key}` };
+      return { token: `${id}.${key}`, signedIn: !!account, premium: premium > Date.now() };
     },
 
-    'GET /v1/servers': async () => { await freshHealth(); return { servers: NODES.map(publicNode) }; },
+    // Where clients send people to sign in (the issuer, or its mirror).
+    'GET /v1/cid': () => ({ issuer: CID_ISSUER, client: 'veil-vpn', required: CID_REQUIRED }),
+
+    // `network`: the caller's country as Cloudflare sees it (never stored) and the VPN protocol to use there.
+    // Where DPI drops plain WireGuard after the handshake (Russia and others), apps should start on AmneziaWG.
+    'GET /v1/servers': async (db, req) => {
+      await freshHealth();
+      const cc = String(req.header('cf-ipcountry') || '').toUpperCase();
+      const country = /^[A-Z]{2}$/.test(cc) && cc !== 'XX' && cc !== 'T1' ? cc : null;
+      return { servers: NODES.map(publicNode), network: { country, recommend: country && OBFUSCATE.has(country) ? 'amneziawg' : 'wireguard' } };
+    },
+
+    // The start-up ad: a curated ad and a ticket that is worth a pass once the ad has run its full time.
+    'POST /v1/pass/start': async (db, req, body) => {
+      const s = await auth(db, req); limit(`ps:${s.id}`, 60, 3_600_000);
+      const a = pickAd(String(body.region || 'global'));
+      const now = Date.now();
+      const ticket = sign({ typ: 'adticket', sid: hash(s.id).slice(0, 16), ad: a.id, t: now, exp: now + 30 * 60_000 }, TOKEN_SECRET);
+      return { ad: publicAd(a), seconds: PASS_AD_MS / 1000, ticket, hours: PASS_MS / 3_600_000 };
+    },
+    'POST /v1/pass/finish': async (db, req, body) => {
+      const s = await auth(db, req); limit(`pf:${s.id}`, 60, 3_600_000);
+      const now = Date.now();
+      const t = verify(String(body.ticket || ''), TOKEN_SECRET, now);
+      if (!t || t.typ !== 'adticket' || t.sid !== hash(s.id).slice(0, 16)) fail(400, 'bad_ticket');
+      if (now - t.t < PASS_AD_MS - 1000) fail(425, 'ad_not_finished');
+      const a = ADS.find((x) => x.id === t.ad);
+      // Sending a ticket again (a retry after a lost answer) still gets a pass, but counts no second view.
+      if (a && !usedTickets.has(body.ticket)) {
+        usedTickets.set(body.ticket, t.exp);
+        await countAd(db, s, a, 'view').catch(() => {});
+      }
+      const exp = now + PASS_MS;
+      return { pass: sign({ typ: 'pass', sid: hash(s.id).slice(0, 16), exp }, TOKEN_SECRET), exp };
+    },
+    // Whether this session's pass (sent back by the app) is still good, and until when.
+    'POST /v1/pass/check': async (db, req, body) => {
+      const s = await auth(db, req);
+      const p = validPass(s, body.pass);
+      return { required: PASS_REQUIRED && !isPremium(s), exp: p ? p.exp : 0 };
+    },
 
     'POST /v1/connect': async (db, req, body) => {
       const s = await auth(db, req); limit(`c:${s.id}`, 30, 600_000);
+      if (PASS_REQUIRED && !isPremium(s) && !validPass(s, body.pass)) fail(402, 'pass_required');
       const n = nodeById(String(body.server || ''));
       await freshHealth();
       if (!health.get(n.id).up && !DEV) fail(503, 'server_offline');
@@ -206,6 +446,9 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       if (tor && !n.tor) fail(400, 'tor_unavailable');
       // Tracker blocking is on unless the user switched it off. Xray's resolver is node-wide, so it stays on.
       const block = PROXY_MODES.includes(mode) ? true : body.block !== false;
+      // Geo routing is opt-in. Omitted unless the client turned the Settings switch on.
+      // VLESS and Shadowsocks share Xray node-wide, so geo routing does not apply to them.
+      const geo = body.geo === true && !PROXY_MODES.includes(mode);
       // "manual": a set-up for another device (a .conf / .ovpn file or IKEv2 details) that lasts 7 days
       // and earns nothing; it does not replace this device's own connection lease.
       const manual = body.manual === true;
@@ -213,32 +456,57 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       if (mode !== 'proxy' && !modesOf(n).includes(mode)) fail(400, `${mode}_unavailable`);
       if (serviceBlocks(health.get(n.id).services, mode)) fail(503, 'server_offline');
       if (manual && mode === 'proxy') fail(400, 'manual_needs_vpn_protocol');
-      if (!manual) await db.run(`INSERT INTO conns (sid, node, mode, exp) VALUES (?, ?, ?, ?)
-        ON CONFLICT (sid) DO UPDATE SET node = excluded.node, mode = excluded.mode, exp = excluded.exp`, s.id, n.id, mode, exp);
+      // Recorded only once the server has accepted the device: a failed connect must not
+      // leave a "live" connection behind that heartbeats could earn on.
+      const live = async () => {
+        if (!manual) await db.run(`INSERT INTO conns (sid, node, mode, exp) VALUES (?, ?, ?, ?)
+          ON CONFLICT (sid) DO UPDATE SET node = excluded.node, mode = excluded.mode, exp = excluded.exp`, s.id, n.id, mode, exp);
+      };
 
       if (PROXY_MODES.includes(mode)) {
-        return { mode, server: publicNode(n), exp, tor: false, block: true, manual, [responseKey(mode)]: clientBundle(n, mode) };
+        const bundle = clientBundle(n, mode);
+        await live();
+        return { mode, server: publicNode(n), exp, tor: false, block: true, manual, [responseKey(mode)]: bundle };
       }
       if (mode === 'ikev2' || mode === 'openvpn') {
         const acct = account(s, n);
-        await agent(n, 'POST', '/accounts', { ...acct, exp, tor, block, manual, protocol: mode });
-        const common = { mode, server: publicNode(n), exp, tor, block, manual };
+        await agent(n, 'POST', '/accounts', { ...acct, exp, tor, block, manual, protocol: mode, ...(geo && { geo: true }) });
+        await live();
+        const common = { mode, server: publicNode(n), exp, tor, block, manual, ...(geo && { geo: true }) };
         if (mode === 'ikev2') return { ...common, ikev2: { server: n.ikev2.host, remoteId: n.ikev2.remoteId || n.ikev2.host, username: acct.user, password: acct.pass, auth: 'eap-mschapv2', dns: n.ikev2.dns || '10.66.0.1' } };
         return { ...common, openvpn: { username: acct.user, password: acct.pass, profile: ovpnProfile(n) } };
       }
-      if (mode === 'wireguard') {
+      // WireGuard, and AmneziaWG: WireGuard with junk packets and changed headers (Jc..H4), which
+      // DPI in Russia does not recognise. Same keys and peer handling; its own interface and address pool.
+      if (mode === 'wireguard' || mode === 'amneziawg') {
         const pub = String(body.publicKey || '');
         if (!/^[A-Za-z0-9+/]{43}=$/.test(pub)) fail(400, 'bad_public_key');
-        const old = await db.get('SELECT node, ip FROM wg_peers WHERE pubkey = ?', pub);
-        const ip = old && old.node === n.id ? String(old.ip) : await nextWgIp(db, n.id);
-        await agent(n, 'POST', '/peers', { publicKey: pub, ip, tor, block });
-        await db.run(`INSERT INTO wg_peers (pubkey, sid, node, ip) VALUES (?, ?, ?, ?)
-          ON CONFLICT (pubkey) DO UPDATE SET node = excluded.node, ip = excluded.ip, sid = excluded.sid`, pub, s.id, n.id, ip);
-        return { mode: 'wireguard', server: publicNode(n), exp, tor, block, wireguard: {
-          address: `${ip}/32`, dns: n.wg.dns || '10.66.0.1', peerPublicKey: n.wg.publicKey, endpoint: n.wg.endpoint, allowedIps: '0.0.0.0/0, ::/0', keepalive: 25 } };
+        const net = WG_NET[mode];
+        const columns = (await hasLeases(db)) ? 'pubkey, sid, node, ip, exp, manual' : 'pubkey, sid, node, ip';
+        const old = await db.get(`SELECT ${columns} FROM wg_peers WHERE pubkey = ?`, pub);
+        const keep = old && old.node === n.id && String(old.ip).startsWith(`${net}.`) ? String(old.ip) : null;
+        if (!old || old.sid !== s.id) await trimPeers(db, s.id, pub);
+        const ip = await reserveWgIp(db, { pubkey: pub, sid: s.id, node: n.id, exp, manual: manual ? 1 : 0 }, net, keep);
+        // The same key moving between wg0 and awg0 on one node: drop it from the other interface first.
+        if (old && old.node === n.id && String(old.ip) !== ip) await agent(n, 'POST', '/peers/remove', { publicKey: pub, ip: String(old.ip) }).catch(() => {});
+        try {
+          await agent(n, 'POST', '/peers', { publicKey: pub, ip, tor, block, exp, ...(geo && { geo: true }) });
+        } catch (e) {
+          // The node never got it: put the table back as it was.
+          if (old) await savePeer(db, { ...old, ip: String(old.ip) }).catch(() => {});
+          else await db.run('DELETE FROM wg_peers WHERE pubkey = ?', pub);
+          throw e;
+        }
+        await live();
+        const cfg = mode === 'amneziawg' ? n.awg : n.wg;
+        const base = { address: `${ip}/32`, dns: cfg.dns || n.wg?.dns || '10.66.0.1', peerPublicKey: cfg.publicKey, endpoint: cfg.endpoint, allowedIps: '0.0.0.0/0, ::/0', keepalive: 25 };
+        if (mode === 'wireguard') return { mode, server: publicNode(n), exp, tor, block, ...(geo && { geo: true }), wireguard: base };
+        const { jc, jmin, jmax, s1, s2, h1, h2, h3, h4 } = n.awg;
+        return { mode, server: publicNode(n), exp, tor, block, ...(geo && { geo: true }), amneziawg: { ...base, jc, jmin, jmax, s1, s2, h1, h2, h3, h4 } };
       }
-      const token = sign({ sid: hash(s.id).slice(0, 16), node: n.id, exp, ...(tor && { tor: true }), ...(!block && { block: false }) }, TOKEN_SECRET);
-      return { mode: 'proxy', server: publicNode(n), exp, tor, block, proxy: { scheme: n.proxy.scheme, host: n.proxy.host, port: n.proxy.port, username: 'veil', password: token } };
+      const token = sign({ sid: hash(s.id).slice(0, 16), node: n.id, exp, ...(tor && { tor: true }), ...(!block && { block: false }), ...(geo && { geo: true }) }, TOKEN_SECRET);
+      await live();
+      return { mode: 'proxy', server: publicNode(n), exp, tor, block, ...(geo && { geo: true }), proxy: { scheme: n.proxy.scheme, host: n.proxy.host, port: n.proxy.port, username: 'veil', password: token } };
     },
 
     'POST /v1/disconnect': async (db, req) => {
@@ -248,11 +516,9 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       // IKEv2 / OpenVPN: this device's login lease ends on that node (set-ups for other devices keep their 7 days).
       const cn = c && (c.mode === 'ikev2' || c.mode === 'openvpn') && NODES.find((x) => x.id === c.node);
       if (cn) await agent(cn, 'POST', '/accounts/remove', { user: account(s, cn).user }).catch(() => {});
-      for (const p of await db.all('SELECT pubkey, node, ip FROM wg_peers WHERE sid = ?', s.id)) {
-        const n = NODES.find((x) => x.id === p.node);
-        if (n) await agent(n, 'POST', '/peers/remove', { publicKey: p.pubkey, ip: String(p.ip) }).catch(() => {});
-        await db.run('DELETE FROM wg_peers WHERE pubkey = ?', p.pubkey);
-      }
+      // The same goes for WireGuard: only this device's own keys, not the set-up files made for others.
+      const ownOnly = (await hasLeases(db)) ? ' AND manual = 0' : '';
+      for (const p of await db.all(`SELECT pubkey, node, ip FROM wg_peers WHERE sid = ?${ownOnly}`, s.id)) await dropPeer(db, p);
       return { ok: true };
     },
 
@@ -266,10 +532,13 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       if (body.active === true && now - t.last_beat >= 55_000 && t.minutes < MAX_MIN) {
         reason = await fraud.earnBlock(db, req, s, day());
         if (!reason) {
-          await db.run(`INSERT INTO usage (sid, day, minutes, last_beat) VALUES (?, ?, 1, ?)
-            ON CONFLICT (sid, day) DO UPDATE SET minutes = usage.minutes + 1, last_beat = excluded.last_beat`, s.id, day(), now);
-          await fraud.credited(db, req, s, day());
-          credited = true;
+          // The 55 s and daily limits are repeated inside the write: parallel heartbeats all
+          // read the same row above, and only one of them may add the minute.
+          const w = await db.run(`INSERT INTO usage (sid, day, minutes, last_beat) VALUES (?, ?, 1, ?)
+            ON CONFLICT (sid, day) DO UPDATE SET minutes = usage.minutes + 1, last_beat = excluded.last_beat
+            WHERE usage.last_beat <= ? AND usage.minutes < ?`, s.id, day(), now, now - 55_000, MAX_MIN);
+          credited = w.changes > 0;
+          if (credited) await fraud.credited(db, req, s, day());
         }
         if (reason) hold.set(s.id, reason); else hold.delete(s.id);
       }
@@ -286,7 +555,8 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       const n = NODES.find((x) => x.id === c.node);
       if (!n) return { blocked: 0, connected: false };
       const p = new URLSearchParams({ sid: hash(s.id).slice(0, 16) });
-      const wg = await db.get('SELECT ip FROM wg_peers WHERE sid = ? AND node = ?', s.id, n.id);
+      const own = (await hasLeases(db)) ? 'ORDER BY manual, exp DESC' : '';
+      const wg = await db.get(`SELECT ip FROM wg_peers WHERE sid = ? AND node = ? ${own} LIMIT 1`, s.id, n.id);
       if (wg) p.set('ip', String(wg.ip));
       if (c.mode === 'ikev2' || c.mode === 'openvpn') p.set('acct', account(s, n).user);
       try { const r = await agent(n, 'GET', `/blocked?${p}`); return { blocked: Number(r.blocked) || 0, connected: true }; }
@@ -297,8 +567,18 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       const s = await auth(db, req);
       const w = body.address == null ? null : String(body.address);
       if (w !== null && !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(w)) fail(400, 'bad_solana_address');
-      const wb = await fraud.walletBlock(db, s, w); if (wb) fail(409, wb);
-      await db.run('UPDATE sessions SET wallet = ? WHERE id = ?', w, s.id);
+      const tag = w === null ? null : atrest.walletTag(w);
+      const wb = await fraud.walletBlock(db, s, tag); if (wb) fail(409, wb);
+      // One wallet per person: it applies to every device signed in with the same Cumulus ID.
+      // Stored as an inf512-v1 envelope bound to each session's id, plus a keyed tag for matching.
+      if (w === null) {
+        await db.run('UPDATE sessions SET wallet = NULL, wallet_tag = NULL WHERE ' + (s.account ? 'account = ?' : 'id = ?'), s.account ?? s.id);
+      } else if (s.account) {
+        const ids = (await db.all('SELECT id FROM sessions WHERE account = ?', s.account)).map((r) => r.id);
+        for (const id of ids) await db.run('UPDATE sessions SET wallet = ?, wallet_tag = ? WHERE id = ?', atrest.sealWallet(id, w), tag, id);
+      } else {
+        await db.run('UPDATE sessions SET wallet = ?, wallet_tag = ? WHERE id = ?', atrest.sealWallet(s.id, w), tag, s.id);
+      }
       return me(db, { ...s, wallet: w });
     },
 
@@ -306,39 +586,30 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     'POST /v1/claim': async (db, req) => {
       const s = await auth(db, req);
       if (!s.wallet) fail(400, 'no_wallet');
-      const r = await db.run(`UPDATE payouts SET status = 'queued', wallet = ? WHERE sid = ? AND status = 'accrued'`, s.wallet, s.id);
+      const [scope, key] = mine(s);
+      // The settlement queue only groups by wallet; each payout row carries an envelope the
+      // settlement job can open with this session's (or account's) id as its info binding.
+      const stored = atrest.sealPayoutBatch(s.account || s.id, atrest.openWallet(s.id, s.wallet));
+      const r = await db.run(`UPDATE payouts SET status = 'queued', wallet = ?, wallet_tag = ? WHERE ${scope} AND status = 'accrued'`,
+        stored, atrest.walletTag(atrest.openWallet(s.id, s.wallet)), key);
       return { queued: r.changes, ...(await me(db, s)) };
     },
 
     // Contextual ads: chosen by the server's region only, never by user profile.
-    'GET /v1/ads': (db, req) => {
-      const region = req.query.get('region') || 'global';
-      const pool = ADS.filter((a) => a.regions.includes(region) || a.regions.includes('global'));
-      const a = pool[Math.floor(Math.random() * pool.length)];
-      return { id: a.id, mark: a.mark, title: a.title, body: a.body, url: a.url, sponsor: a.sponsor };
+    // VEIL Premium members get no ad.
+    'GET /v1/ads': async (db, req) => {
+      if (req.header('authorization')) {
+        const s = await auth(db, req).catch(() => null);
+        if (isPremium(s)) return { premium: true };
+      }
+      return publicAd(pickAd(req.query.get('region') || 'global'));
     },
 
     'POST /v1/ads/event': async (db, req, body) => {
       const s = await auth(db, req);
+      if (isPremium(s)) fail(409, 'premium_no_ads');
       const a = ADS.find((x) => x.id === body.ad) || fail(404, 'unknown_ad');
-      const kind = body.kind === 'click' ? 'click' : 'view';
-      const k = `${s.id}:${a.id}:${kind}`;
-      if (adSeen.has(k)) return { counted: false };
-      const d = day();
-      const blocked = await fraud.adBlock(db, s, kind, d);
-      if (blocked) return { counted: false, reason: blocked };
-      adSeen.set(k, Date.now());
-      const v = kind === 'view' ? 1 : 0, c = kind === 'click' ? 1 : 0;
-      const usd = kind === 'view' ? CPM_USD / 1000 : CPC_USD;
-      await db.run(`INSERT INTO ad_stats (day, ad, views, clicks) VALUES (?, ?, ?, ?)
-        ON CONFLICT (day, ad) DO UPDATE SET views = ad_stats.views + excluded.views, clicks = ad_stats.clicks + excluded.clicks`, d, a.id, v, c);
-      await db.run(`INSERT INTO revenue (day, estimated_usd) VALUES (?, ?)
-        ON CONFLICT (day) DO UPDATE SET estimated_usd = revenue.estimated_usd + excluded.estimated_usd`, d, usd);
-      // Per-member count only (no ad or site detail), so members can see the revenue they helped generate.
-      await db.run(`INSERT INTO member_ads (sid, day, views, clicks, usd) VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT (sid, day) DO UPDATE SET views = member_ads.views + excluded.views, clicks = member_ads.clicks + excluded.clicks, usd = member_ads.usd + excluded.usd`,
-        s.id, d, v, c, usd);
-      return { counted: true };
+      return countAd(db, s, a, body.kind === 'click' ? 'click' : 'view');
     },
 
     'GET /v1/pool': async (db, req) => {
@@ -395,9 +666,18 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
 
     'GET /admin/settlement-queue': async (db, req) => {
       admin(req);
-      const queue = await db.all(`SELECT wallet, ROUND(SUM(base_veil + pool_veil), 6) AS veil, COUNT(*) AS epochs
-        FROM payouts WHERE status = 'queued' GROUP BY wallet`);
-      return { queue: queue.map((r) => ({ wallet: r.wallet, veil: num(r.veil), epochs: num(r.epochs) })) };
+      // Group by the keyed wallet tag (stable across claims; rows queued before tags existed hold
+      // the plain address). One row per group is opened to recover the address.
+      const groups = await db.all(`SELECT COALESCE(wallet_tag, wallet) AS tag, ROUND(SUM(base_veil + pool_veil), 6) AS veil, COUNT(*) AS epochs
+        FROM payouts WHERE status = 'queued' GROUP BY COALESCE(wallet_tag, wallet)`);
+      const queue = [];
+      for (const g of groups) {
+        // The envelope and the id it is bound to must come from the same row.
+        const row = g.tag == null ? null : await db.get(`SELECT p.sid, p.wallet, s.account FROM payouts p LEFT JOIN sessions s ON s.id = p.sid
+          WHERE p.status = 'queued' AND COALESCE(p.wallet_tag, p.wallet) = ? LIMIT 1`, g.tag);
+        queue.push({ wallet: row ? openClaim(row) : null, veil: num(g.veil), epochs: num(g.epochs) });
+      }
+      return { queue };
     },
   };
 
@@ -412,11 +692,14 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     } catch (e) {
       if (e instanceof HttpError) return [e.code, { error: e.message }];
       log.error(e.message);
-      return [502, { error: 'upstream_error' }];
+      // With DEBUG_ERRORS the cause rides in the body: tail/logs need account access a runner
+      // may not have. The message is ours (a driver or agent error), never user data.
+      const detail = process.env.DEBUG_ERRORS === '1' ? { detail: e.message } : {};
+      return [502, { error: 'upstream_error', ...detail }];
     }
   }
 
-  return { handle, closeEpoch, pollHealth, sweep, fraud, health };
+  return { handle, closeEpoch, pollHealth, sweep, purgeLeases, fraud, health, atrest };
 }
 
 // Parses a JSON body of at most 16 KB.

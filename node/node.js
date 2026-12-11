@@ -12,13 +12,17 @@
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import dgram from 'node:dgram';
 import dns from 'node:dns/promises';
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { timingSafeEqual } from 'node:crypto';
+import { sealXts, openXts } from '../third_party/inf512-v1/dist/index.js';
 import { execFile } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { verify } from '../shared/token.js';
+import { ipv6Groups } from '../shared/ip.js';
 import { loadBlocklist, isBlocked, createCounter, startDnsFilter } from './blocker.js';
+import { openGeo } from './geo.js';
 
 const env = (k, d) => process.env[k] ?? d;
 const NODE_ID = env('NODE_ID', 'local-dev');
@@ -29,10 +33,17 @@ const TOKEN_SECRET = env('TOKEN_SECRET', '');
 const AGENT_SECRET = env('AGENT_SECRET', '');
 const CAPACITY = Number(env('CAPACITY', 2000));            // concurrent tunnels at 100% load
 const PER_TOKEN = Number(env('MAX_CONNS_PER_TOKEN', 256));
+const IDLE_MS = Number(env('TUNNEL_IDLE_MS', 300_000));     // a tunnel with no traffic this long is closed
 const ALLOW_PRIVATE = env('ALLOW_PRIVATE', '') === '1';   // tests only
 const WG_IFACE = env('WG_IFACE', 'wg0');
+const AWG_IFACE = env('AWG_IFACE', 'awg0');   // AmneziaWG: peers in 10.70.0.0/16
 const WG_DRY_RUN = env('WG_DRY_RUN', process.platform === 'linux' ? '' : '1') === '1';
 const BLOCKED_PORTS = new Set([25, 465, 587]);              // no outbound mail relaying
+// Ports of the UDP inbounds, only so `/net` can report whether they answer. They are opened by
+// provision.sh (wg0 ListenPort, OpenVPN), never by this process.
+const WG_PORT = Number(env('WG_PORT', 51820));
+const AWG_PORT = Number(env('AWG_PORT', 51821));
+const OVPN_PORT = Number(env('OPENVPN_PORT', 1194));
 const PROBE_HOST = 'veil-check.invalid';                    // reserved TLD, never resolves
 const TOR_SOCKS = env('TOR_SOCKS', '');                     // e.g. 127.0.0.1:9050; empty = no Tor on this node
 const NFT_DRY_RUN = env('NFT_DRY_RUN', WG_DRY_RUN ? '1' : '') === '1';
@@ -41,13 +52,32 @@ const BLOCKLISTS = env('BLOCKLIST', fileURLToPath(new URL('./blocklist.txt', imp
 const DNS_LISTEN = env('DNS_LISTEN', '');                    // e.g. 10.66.0.1:53 on a real node
 const DNS_UPSTREAM = env('DNS_UPSTREAM', '127.0.0.1:5335');  // the node's private resolver (unbound)
 let blocklist = loadBlocklist(BLOCKLISTS);
-setInterval(() => { blocklist = loadBlocklist(BLOCKLISTS); }, 3_600_000).unref();   // picks up list refreshes
+let geo = null;
+try { geo = openGeo(); }
+catch (e) { console.error(`geo: ${e.message}`); process.exit(1); }
+const geoPeers = new Set();   // tunnel IPs whose user turned geo routing on; unused while geo is off
+setInterval(() => {
+  blocklist = loadBlocklist(BLOCKLISTS);
+  if (geo) { try { geo = openGeo(); } catch (e) { console.error(`geo: ${e.message}`); } }
+}, 3_600_000).unref();   // picks up list refreshes
 const blockedCount = createCounter();
 const unblocked = new Set();                                  // tunnel IPs of users who turned blocking off
 const ACCOUNTS_FILE = env('ACCOUNTS_FILE', '');              // e.g. /var/lib/veil/accounts.json; empty = memory only
 const SWAN_SECRETS = env('SWAN_SECRETS', '');                // e.g. /etc/swanctl/conf.d/veil-secrets.conf; empty = no IKEv2
 const SWAN_DRY_RUN = env('SWAN_DRY_RUN', WG_DRY_RUN ? '1' : '') === '1';
 const HOOK_PORT = Number(env('HOOK_PORT', 9102));            // 127.0.0.1 only: OpenVPN and strongSwan scripts
+// inf512-v1 at-rest encryption for ACCOUNTS_FILE (IKEv2 / OpenVPN login passwords): with
+// INF512_MASTER_KEY set the file is one AES-256-XTS + HMAC-SHA-512 envelope instead of JSON
+// (see SECURITY-ENCRYPTION.md). Without it nothing changes: plaintext JSON, as before.
+const INF512_MASTER = (() => {
+  const raw = env('INF512_MASTER_KEY', '');
+  if (!raw) return null;
+  const buf = /^[0-9a-fA-F]{128}$/.test(raw) ? Buffer.from(raw, 'hex')
+    : Buffer.from(raw.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+  if (buf.length !== 64) { console.error('INF512_MASTER_KEY must be 64 bytes as hex or base64'); process.exit(1); }
+  return new Uint8Array(buf);
+})();
+const ACCOUNTS_INFO = `inf512-v1|veil-vpn|node-accounts|${env('NODE_ID', 'local-dev')}`;
 for (const [k, v] of Object.entries({ TOKEN_SECRET, AGENT_SECRET })) {
   if (v.length < 24) { console.error(`${k} must be set to at least 24 characters`); process.exit(1); }
 }
@@ -56,11 +86,21 @@ for (const [k, v] of Object.entries({ TOKEN_SECRET, AGENT_SECRET })) {
 const v4 = (ip) => ip.split('.').reduce((a, o) => (a << 8) + Number(o), 0) >>> 0;
 const inV4 = (ip, base, bits) => (v4(ip) >>> (32 - bits)) === (v4(base) >>> (32 - bits));
 const PRIVATE_V4 = [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16], ['224.0.0.0', 4], ['240.0.0.0', 4]];
+const embeddedV4 = (g, i) => `${g[i] >> 8}.${g[i] & 255}.${g[i + 1] >> 8}.${g[i + 1] & 255}`;
 const isPrivate = (ip) => {
   if (net.isIPv4(ip)) return PRIVATE_V4.some(([b, n]) => inV4(ip, b, n));
+  if (!net.isIPv6(ip)) return false;
+  const g = ipv6Groups(ip);
+  if (!g) return true;
+  const zeros = (n) => g.slice(0, n).every((x) => x === 0);
+  // IPv4-mapped, well-known NAT64 and 6to4 all carry an IPv4 address. Judge that address.
+  if (zeros(5) && g[5] === 0xffff) return isPrivate(embeddedV4(g, 6));
+  if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((x) => x === 0)) return isPrivate(embeddedV4(g, 6));
+  if (g[0] === 0x2002) return isPrivate(embeddedV4(g, 1));
+  if (zeros(6)) return true;
+  if (g[0] === 0x64 && g[1] === 0xff9b) return true;
   const l = ip.toLowerCase();
-  if (l.startsWith('::ffff:')) return isPrivate(l.slice(7));
-  return l === '::' || l === '::1' || /^f[cd]/.test(l) || /^fe[89ab]/.test(l) || l.startsWith('ff');
+  return l === '::' || /^f[cd]/.test(l) || /^fe[89ab]/.test(l) || l.startsWith('ff');
 };
 async function resolveSafe(host, port) {
   if (!port || port < 1 || port > 65535 || BLOCKED_PORTS.has(port)) throw new Error('blocked_port');
@@ -79,12 +119,22 @@ function authorize(req) {
   const [user, ...rest] = Buffer.from(m[1], 'base64').toString().split(':');
   const token = rest.join(':');
   const p = user === 'veil' && verify(token, TOKEN_SECRET);
-  return p && p.node === NODE_ID ? { token, tor: p.tor === true, block: p.block !== false, sid: String(p.sid || '') } : null;
+  if (!(p && p.node === NODE_ID)) return null;
+  const a = { token, tor: p.tor === true, block: p.block !== false, sid: String(p.sid || '') };
+  if (geo && p.geo === true) a.geo = true;
+  return a;
 }
 
 // A blocked tracker gets a 403 and adds one to this user's count; the name itself is not kept.
+const geoHit = (a, host) => {
+  if (!a.geo || !geo) return false;
+  const h = String(host).replace(/^\[|\]$/g, '');
+  if (geo.blocksDomain(h)) return true;
+  return net.isIP(h) && geo.blocksIp(h);
+};
 const blockedHost = (a, host) => {
-  if (!a.block || !isBlocked(blocklist, host.replace(/^\[|\]$/g, ''))) return false;
+  const h = host.replace(/^\[|\]$/g, '');
+  if (!a.block || !(isBlocked(blocklist, h) || geoHit(a, h))) return false;
   blockedCount.add(`t:${a.sid}`); return true;
 };
 const BLOCKED_RESPONSE = 'HTTP/1.1 403 Forbidden\r\nX-Veil-Blocked: tracker\r\nContent-Length: 0\r\nConnection: close\r\n\r\n';
@@ -126,10 +176,13 @@ function torTarget(host, port) {
   if (!h || h.length > 255 || (net.isIP(h) && isPrivate(h) && !ALLOW_PRIVATE)) throw new Error('blocked_destination');
   return h;
 }
-const track = (token, sock) => {
+// `conn` is whatever lives as long as the tunnel: the client socket for CONNECT, the response for a
+// plain request (a keep-alive socket carries many requests, so it must not be counted once each).
+const track = (token, conn) => {
   tunnels++; active.set(token, (active.get(token) || 0) + 1);
-  sock.once('close', () => { tunnels--; const n = active.get(token) - 1; n > 0 ? active.set(token, n) : active.delete(token); });
+  conn.once('close', () => { tunnels--; const n = active.get(token) - 1; n > 0 ? active.set(token, n) : active.delete(token); });
 };
+const TOO_MANY = 'HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n';
 const deny407 = (sock) => sock.end('HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="VEIL"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
 
 // ---------- Xray (VLESS / Shadowsocks), optional ----------
@@ -141,17 +194,34 @@ function splitHostPort(addr) {
   if (!host || !Number.isInteger(port) || port < 1 || port > 65535) return null;
   return { host, port };
 }
-const probeAddr = (addr) => new Promise((resolve) => {
+const probeAddr = (addr, kind = 'tcp') => new Promise((resolve) => {
   const hp = splitHostPort(addr);
   if (!hp) return resolve(false);
-  const s = net.connect({ host: hp.host, port: hp.port });
+  const s = kind === 'udp' ? dgram.createSocket('udp4') : net.connect({ host: hp.host, port: hp.port });
   let done = false;
-  const fin = (ok) => { if (done) return; done = true; s.destroy(); resolve(ok); };
-  s.setTimeout(400);
+  const fin = (ok) => { if (done) return; done = true; if (kind === 'udp') { try { s.close(); } catch { /* closed */ } } else s.destroy(); resolve(ok); };
+  s.setTimeout?.(400);
   s.once('connect', () => fin(true));
   s.once('timeout', () => fin(false));
   s.once('error', () => fin(false));
+  if (kind === 'udp') { setTimeout(() => fin(false), 500); s.connect(hp.port, hp.host); }
 });
+
+// A WireGuard-shaped packet: the node answers any peer with a cookie reply (type 3) once the
+// peers index is loaded, so a reply proves the inbound is live and not just the port filtered.
+const udpProbe = (port) => new Promise((resolve) => {
+  const s = dgram.createSocket('udp4');
+  let done = false;
+  const fin = (ok) => { if (done) return; done = true; try { s.close(); } catch { /* closed */ } resolve(ok); };
+  s.once('message', () => fin(true));
+  s.once('error', () => fin(false));
+  s.send(Buffer.concat([Buffer.from([3, 0, 0, 0]), Buffer.alloc(60)]), port, '127.0.0.1', () => {});
+  setTimeout(() => fin(false), 500);
+});
+
+// Interface name of a link, or null. `wg show interfaces` prints one per line.
+const ifaceLink = (iface) => run(['show', iface]).then((out) => (out.trim() ? iface : null), () => null);
+const DRIVE = () => (WG_DRY_RUN ? 'dry-run' : 'wg');
 // Addresses come from provision.sh. Unset means this node does not offer that inbound.
 export async function xrayServices() {
   const map = [
@@ -197,7 +267,10 @@ const onConnect = async (req, client, head) => {
   const a = authorize(req);
   if (!a) return deny407(client);
   const { token } = a;
-  if ((active.get(token) || 0) >= PER_TOKEN) return client.end('HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n');
+  if ((active.get(token) || 0) >= PER_TOKEN) return client.end(TOO_MANY);
+  // Counted from here, before any await: tunnels opened in parallel would otherwise all pass the
+  // check above while each is still resolving its destination. The client's close releases it.
+  track(token, client);
   const i = req.url.lastIndexOf(':');
   const host = req.url.slice(0, i), port = Number(req.url.slice(i + 1));
   if (blockedHost(a, host)) return client.end(BLOCKED_RESPONSE);
@@ -205,24 +278,27 @@ const onConnect = async (req, client, head) => {
     let up;
     try { up = await torConnect(torTarget(host, port), port); }
     catch (e) { return client.end(`HTTP/1.1 ${/^blocked_/.test(e.message) ? '403 Forbidden' : '502 Bad Gateway'}\r\nContent-Length: 0\r\n\r\n`); }
+    // The client may have gone while Tor was connecting; its 'close' has already fired.
+    if (client.destroyed) return up.destroy();
     client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
     if (head?.length) up.write(head);
     up.pipe(client); client.pipe(up);
-    track(token, client);
-    up.setTimeout(300_000, () => up.destroy());
+    // Both ends: destroying only the far one would leave the browser's side open, and counted, for ever.
+    up.setTimeout(IDLE_MS, () => { up.destroy(); client.destroy(); });
     up.on('error', () => client.destroy());
     client.on('close', () => up.destroy());
     return;
   }
   let ip;
   try { ip = await resolveSafe(host, port); } catch { return client.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n'); }
+  if (a.geo && geo && geo.blocksIp(ip)) { blockedCount.add(`t:${a.sid}`); return client.end(BLOCKED_RESPONSE); }
+  if (client.destroyed) return;
   const upstream = net.connect(port, ip, () => {
     client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
     if (head?.length) upstream.write(head);
     upstream.pipe(client); client.pipe(upstream);
   });
-  track(token, client);
-  upstream.setTimeout(300_000, () => upstream.destroy());
+  upstream.setTimeout(IDLE_MS, () => { upstream.destroy(); client.destroy(); });
   upstream.on('error', () => client.destroy());
   client.on('close', () => upstream.destroy());
 };
@@ -231,6 +307,8 @@ const onRequest = async (req, res) => {
   const a = authorize(req);
   if (!a) { res.writeHead(407, { 'proxy-authenticate': 'Basic realm="VEIL"', 'content-length': 0 }); return res.end(); }
   const { token } = a;
+  if ((active.get(token) || 0) >= PER_TOKEN) { res.writeHead(429, { 'content-length': 0 }); return res.end(); }
+  track(token, res);   // before any await, as for CONNECT; the response's close releases it
   let target;
   try { target = new URL(req.url); } catch { res.writeHead(400); return res.end(); }
   if (target.protocol !== 'http:') { res.writeHead(400); return res.end(); }
@@ -240,14 +318,25 @@ const onRequest = async (req, res) => {
   if (blockedHost(a, target.hostname)) { res.writeHead(403, { 'x-veil-blocked': 'tracker', 'content-length': 0 }); return res.end(); }
   let ip, torHost;
   try { if (a.tor) torHost = torTarget(target.hostname, port); else ip = await resolveSafe(target.hostname, port); } catch { res.writeHead(403); return res.end(); }
+  if (ip && a.geo && geo && geo.blocksIp(ip)) { blockedCount.add(`t:${a.sid}`); res.writeHead(403, { 'x-veil-blocked': 'tracker', 'content-length': 0 }); return res.end(); }
   const headers = { ...req.headers };
   delete headers['proxy-authorization']; delete headers['proxy-connection'];
   const via = a.tor ? { createConnection: (o, cb) => { torConnect(torHost, port).then((sk) => cb(null, sk), cb); } } : {};
-  const up = http.request({ host: ip || torHost, port, method: req.method, path: target.pathname + target.search, headers, ...via }, (r) => {
-    res.writeHead(r.statusCode, r.headers); r.pipe(res);
-  });
-  track(token, req.socket);
-  up.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end(); });
+  if (res.destroyed) return;
+  const bad = () => { if (!res.headersSent) res.writeHead(502); res.end(); };
+  let up;
+  // Both calls throw on headers or status codes Node refuses to send. Either side controls those,
+  // and an exception here would take the whole node down.
+  try {
+    up = http.request({ host: ip || torHost, port, method: req.method, path: target.pathname + target.search, headers, ...via }, (r) => {
+      r.on('error', () => res.destroy());
+      try { res.writeHead(r.statusCode, r.headers); } catch { r.destroy(); return bad(); }
+      r.pipe(res);
+    });
+  } catch { return bad(); }
+  up.setTimeout(IDLE_MS, () => up.destroy(new Error('idle')));
+  up.on('error', bad);
+  res.once('close', () => up.destroy());
   req.pipe(up);
 };
 
@@ -256,19 +345,42 @@ const onRequest = async (req, res) => {
 // the 7-day set-up for another device; the login works while either is in the future.
 const USER_RE = /^v[0-9a-f]{15}$/;
 const PASS_RE = /^[A-Za-z0-9_-]{24}$/;
-const TUN_RE = /^10\.(66|67|68|69)\.\d{1,3}\.\d{1,3}$/;
+const TUN_RE = /^10\.(66|67|68|69|70)\.\d{1,3}\.\d{1,3}$/;
 const accounts = new Map();   // user -> { pass, live, manual, tor, block }
 const bound = new Map();      // tunnel IP -> user (IKEv2 / OpenVPN clients that are up now)
 const validAcct = (a, now = Date.now()) => !!a && Math.max(a.live, a.manual) > now;
+// The accounts file: either one inf512-v1 XTS+HMAC envelope (base64) holding the JSON, or —
+// written before a master key was configured — legacy plaintext JSON. Both read back fine.
+const loadAccountsFile = () => {
+  const text = readFileSync(ACCOUNTS_FILE, 'utf8');
+  let json = text;
+  try {
+    const raw = Buffer.from(text.trim(), 'base64');
+    const head = raw.subarray(0, 4);
+    if (head.length === 4 && head[0] === 0x49 && head[1] === 0x4e && head[2] === 0x46 && head[3] === 0x35 && INF512_MASTER) {
+      json = Buffer.from(openXts(INF512_MASTER, ACCOUNTS_INFO, new Uint8Array(raw))).toString();
+    }
+  } catch { /* not an envelope: fall through to plaintext JSON */ }
+  return JSON.parse(json);
+};
 if (ACCOUNTS_FILE) {
-  try { for (const [u, a] of Object.entries(JSON.parse(readFileSync(ACCOUNTS_FILE, 'utf8')))) if (USER_RE.test(u) && validAcct(a)) accounts.set(u, a); }
-  catch { /* first start */ }
+  try {
+    for (const [u, a] of Object.entries(loadAccountsFile())) if (USER_RE.test(u) && validAcct(a)) accounts.set(u, a);
+  } catch { /* first start */ }
 }
 const swanctl = (args) => new Promise((resolve) => {
   if (SWAN_DRY_RUN) { console.log('[dry-run] swanctl', args.join(' ')); return resolve(); }
   execFile('swanctl', args, { timeout: 10_000 }, () => resolve());
 });
 let saving = null, again = false;
+// ACCOUNTS_FILE content. With a master key: one base64 XTS+HMAC envelope of the JSON
+// (tweak 0 -- the file is rewritten whole, never in place). Without: plain JSON, unchanged.
+function accountsJson(obj) {
+  const json = JSON.stringify(obj);
+  if (!INF512_MASTER) return json;
+  const tweak = new Uint8Array(16);
+  return Buffer.from(sealXts(INF512_MASTER, ACCOUNTS_INFO, new Uint8Array(Buffer.from(json)), tweak)).toString('base64') + '\n';
+}
 // Writes the login list (so a node restart keeps it) and the strongSwan EAP secrets, then reloads them.
 function persist() {
   if (saving) { again = true; return saving; }
@@ -276,7 +388,7 @@ function persist() {
     do {
       again = false;
       const atomic = (file, text) => { writeFileSync(`${file}.tmp`, text, { mode: 0o600 }); renameSync(`${file}.tmp`, file); };
-      if (ACCOUNTS_FILE) atomic(ACCOUNTS_FILE, JSON.stringify(Object.fromEntries(accounts)));
+      if (ACCOUNTS_FILE) atomic(ACCOUNTS_FILE, accountsJson(Object.fromEntries(accounts)));
       if (SWAN_SECRETS) {
         const lines = [...accounts].filter(([, a]) => validAcct(a)).map(([u, a]) => `  eap-${u} {\n    id = ${u}\n    secret = "${a.pass}"\n  }`);
         atomic(SWAN_SECRETS, `# Written by the VEIL node agent. Do not edit.\nsecrets {\n${lines.join('\n')}\n}\n`);
@@ -297,6 +409,7 @@ setInterval(() => {
 const applyTunnel = (ip, a) => {
   nft(a?.tor ? 'add' : 'delete', ip);
   if (a && a.block === false) unblocked.add(ip); else unblocked.delete(ip);
+  if (geo) { if (a?.geo === true) geoPeers.add(ip); else geoPeers.delete(ip); }
 };
 const sameText = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && timingSafeEqual(x, y); };
 
@@ -312,9 +425,9 @@ const hookHandler = async (req, res) => {
   }
   // strongSwan updown / OpenVPN client-connect and client-disconnect: { user, ip, up }.
   if (req.method === 'POST' && req.url === '/bind') {
-    let b = {}; try { b = JSON.parse(text); } catch { /* bad input */ }
+    let b = {}; try { b = JSON.parse(text) || {}; } catch { /* bad input */ }
     const ip = String(b.ip || '').replace(/\/\d+$/, '');
-    if (!TUN_RE.test(ip) || ip.startsWith('10.66.')) { res.writeHead(400); return res.end(); }
+    if (!TUN_RE.test(ip) || ip.startsWith('10.66.') || ip.startsWith('10.70.')) { res.writeHead(400); return res.end(); }
     const user = String(b.user || '');
     if (b.up === true && USER_RE.test(user) && validAcct(accounts.get(user))) { bound.set(ip, user); applyTunnel(ip, accounts.get(user)); }
     else { bound.delete(ip); applyTunnel(ip, null); }
@@ -324,10 +437,12 @@ const hookHandler = async (req, res) => {
 };
 
 // ---------- WireGuard agent ----------
-const run = (args) => new Promise((resolve, reject) => {
-  if (WG_DRY_RUN) { console.log('[dry-run] wg', args.join(' ')); return resolve(''); }
-  execFile('wg', args, { timeout: 5000 }, (e, out) => (e ? reject(e) : resolve(out)));
+const run = (args, tool = 'wg') => new Promise((resolve, reject) => {
+  if (WG_DRY_RUN) { console.log(`[dry-run] ${tool}`, args.join(' ')); return resolve(''); }
+  execFile(tool, args, { timeout: 5000 }, (e, out) => (e ? reject(e) : resolve(out)));
 });
+// WireGuard peers live on wg0 (10.66.x), AmneziaWG peers on awg0 (10.70.x), set with the awg tool.
+const peerIface = (ip) => (String(ip).startsWith('10.70.') ? [AWG_IFACE, 'awg'] : [WG_IFACE, 'wg']);
 // Tor over VPN for WireGuard: peers in the nftables set tor_peers have their traffic redirected
 // into Tor by the firewall rules from provision.sh.
 const nft = (op, ip) => new Promise((resolve) => {
@@ -336,30 +451,81 @@ const nft = (op, ip) => new Promise((resolve) => {
   execFile('nft', args, { timeout: 5000 }, () => resolve());     // deleting a missing element is fine
 });
 const KEY_RE = /^[A-Za-z0-9+/]{43}=$/;
-const IP_RE = /^10\.66\.\d{1,3}\.\d{1,3}$/;
-let peers = 0;
+const IP_RE = /^10\.(66|70)\.\d{1,3}\.\d{1,3}$/;
+// WireGuard / AmneziaWG peers added by the control server, each until its lease runs out: 15 minutes
+// for an app (renewed every 10), 7 days for a set-up file. Without this a key would work for ever.
+// PEERS_FILE lets a restarted agent keep expiring them; on a node it lives in /run, which is cleared
+// on reboot together with the interfaces' peers.
+const PEERS_FILE = env('PEERS_FILE', '');
+const PEER_GRACE_MS = Number(env('PEER_GRACE_MS', 30 * 60_000)); // a phone that slept through a renewal
+const peers = new Map();   // public key -> { ip, exp (0: no expiry given), block, geo }
+const applyPeer = ({ ip, block, geo: wantsGeo }) => {
+  if (block === false) unblocked.add(ip); else unblocked.delete(ip);
+  if (geo) { if (wantsGeo === true) geoPeers.add(ip); else geoPeers.delete(ip); }
+};
+if (PEERS_FILE) {
+  try {
+    for (const [key, p] of Object.entries(JSON.parse(readFileSync(PEERS_FILE, 'utf8')))) {
+      if (KEY_RE.test(key) && IP_RE.test(p?.ip || '')) { peers.set(key, p); applyPeer(p); }
+    }
+  } catch { /* first start */ }
+}
+function savePeers() {
+  if (!PEERS_FILE) return;
+  try {
+    writeFileSync(`${PEERS_FILE}.tmp`, JSON.stringify(Object.fromEntries(peers)), { mode: 0o600 });
+    renameSync(`${PEERS_FILE}.tmp`, PEERS_FILE);
+  } catch (e) { console.error(`peers: ${e.message}`); }
+}
+// A tunnel address now belongs to someone else: forget its previous key's settings.
+const forgetPeer = async (ip) => { await nft('delete', ip); unblocked.delete(ip); if (geo) geoPeers.delete(ip); };
+async function removePeer(key, ip) {
+  const [iface, tool] = peerIface(ip);
+  await run(['set', iface, 'peer', key, 'remove'], tool);
+  peers.delete(key);
+  // The address may already have been handed to a newer key, whose settings must stay.
+  if (IP_RE.test(ip || '') && ![...peers.values()].some((p) => p.ip === ip)) await forgetPeer(ip);
+}
+export async function expirePeers(now = Date.now()) {
+  let removed = 0;
+  for (const [key, p] of peers) {
+    if (!p.exp || p.exp + PEER_GRACE_MS > now) continue;
+    try { await removePeer(key, p.ip); removed++; } catch (e) { console.error(`peer expiry: ${e.message}`); } // tried again next minute
+  }
+  if (removed) savePeers();
+  return removed;
+}
+setInterval(expirePeers, 60_000).unref();
 const agentJson = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
 const agentHandler = async (req, res) => {
-  if (req.headers.authorization !== `Bearer ${AGENT_SECRET}`) return agentJson(res, 401, { error: 'unauthorized' });
+  if (!sameText(req.headers.authorization || '', `Bearer ${AGENT_SECRET}`)) return agentJson(res, 401, { error: 'unauthorized' });
   const body = await new Promise((r) => { let s = ''; req.on('data', (c) => { s += c; if (s.length > 4096) req.destroy(); }); req.on('end', () => { try { r(s ? JSON.parse(s) : {}); } catch { r({}); } }); });
   try {
     if (req.method === 'GET' && req.url === '/health') {
       const services = await xrayServices();
-      return agentJson(res, 200, { node: NODE_ID, tunnels, peers, logins: bound.size, tor: !!TOR_SOCKS, blocklist: blocklist.size, blockedToday: blockedCount.total(), load: ((tunnels + (peers + bound.size) * 8) / CAPACITY) * 100, ...(services ? { services } : {}) });
+      const health = { node: NODE_ID, tunnels, peers: peers.size, logins: bound.size, tor: !!TOR_SOCKS, blocklist: blocklist.size, blockedToday: blockedCount.total(), load: ((tunnels + (peers.size + bound.size) * 8) / CAPACITY) * 100, ...(services ? { services } : {}) };
+      if (geo) health.geo = { categories: geo.categories, domains: geo.domainRules, cidrs: geo.cidrRules };
+      return agentJson(res, 200, health);
     }
     if (req.method === 'POST' && req.url === '/peers') {
       if (!KEY_RE.test(body.publicKey || '') || !IP_RE.test(body.ip || '')) return agentJson(res, 400, { error: 'bad_input' });
       if (body.tor === true && !TOR_SOCKS) return agentJson(res, 400, { error: 'tor_unavailable' });
-      await run(['set', WG_IFACE, 'peer', body.publicKey, 'allowed-ips', `${body.ip}/32`]);
+      const [iface, tool] = peerIface(body.ip);
+      await run(['set', iface, 'peer', body.publicKey, 'allowed-ips', `${body.ip}/32`], tool);
       await nft(body.tor === true ? 'add' : 'delete', body.ip);
-      if (body.block === false) unblocked.add(body.ip); else unblocked.delete(body.ip);
-      peers++; return agentJson(res, 200, { ok: true, tor: body.tor === true });
+      // WireGuard moves an allowed address to the newest key, so older keys on it are dead.
+      for (const [key, p] of peers) if (p.ip === body.ip && key !== body.publicKey) peers.delete(key);
+      const peer = { ip: body.ip, exp: Number.isFinite(body.exp) ? body.exp : 0, block: body.block !== false, geo: body.geo === true };
+      peers.set(body.publicKey, peer);
+      applyPeer(peer);
+      savePeers();
+      return agentJson(res, 200, { ok: true, tor: body.tor === true });
     }
     if (req.method === 'POST' && req.url === '/peers/remove') {
       if (!KEY_RE.test(body.publicKey || '')) return agentJson(res, 400, { error: 'bad_input' });
-      await run(['set', WG_IFACE, 'peer', body.publicKey, 'remove']);
-      if (IP_RE.test(body.ip || '')) { await nft('delete', body.ip); unblocked.delete(body.ip); }
-      peers = Math.max(0, peers - 1); return agentJson(res, 200, { ok: true });
+      await removePeer(body.publicKey, IP_RE.test(body.ip || '') ? body.ip : peers.get(body.publicKey)?.ip);
+      savePeers();
+      return agentJson(res, 200, { ok: true });
     }
     // IKEv2 / OpenVPN login for one session. Settings changes apply at once to tunnels already up.
     if (req.method === 'POST' && req.url === '/accounts') {
@@ -368,6 +534,7 @@ const agentHandler = async (req, res) => {
       const old = accounts.get(body.user) || { live: 0, manual: 0 };
       const a = { pass: body.pass, tor: body.tor === true, block: body.block !== false,
         live: body.manual === true ? old.live : body.exp, manual: body.manual === true ? Math.max(old.manual, body.exp) : old.manual };
+      if (geo && body.geo === true) a.geo = true;
       accounts.set(body.user, a);
       for (const [ip, u] of bound) if (u === body.user) applyTunnel(ip, a);
       await persist();
@@ -378,16 +545,29 @@ const agentHandler = async (req, res) => {
       if (a) { a.live = 0; if (!validAcct(a)) accounts.delete(body.user); await persist(); }
       return agentJson(res, 200, { ok: true });
     }
+    // What the node can prove about itself, for fleet diagnosis. Each UDP entry says whether the
+    // port is open *and* whether a WireGuard-shaped probe sent to it came back: an open port that
+    // stays silent is the signature of a firewall that drops rather than a missing daemon.
+    if (req.method === 'GET' && req.url === '/net') {
+      const udp = await Promise.all([['wireguard', WG_PORT], ['amneziawg', AWG_PORT], ['openvpn', OVPN_PORT]].map(async ([name, port]) => {
+        const open = await probeAddr(`127.0.0.1:${port}`, 'udp');
+        return { name, port, open, answered: open ? await udpProbe(port) : false };
+      }));
+      return agentJson(res, 200, {
+        node: NODE_ID, wg: WG_IFACE, awg: AWG_IFACE, dryRun: WG_DRY_RUN,
+        agents: await Promise.all([WG_IFACE, AWG_IFACE].map(async (i) => ({ iface: i, up: (await ifaceLink(i)) !== null }))),
+        udp, drive: DRIVE(),
+      });
+    }
     // How many trackers this user had blocked today (tunnel IP for WireGuard, token id for browsers).
-    if (req.method === 'GET' && req.url.startsWith('/blocked')) {
-      const u = new URL(req.url, 'http://x');
+    if (req.method === 'GET' && req.url.startsWith('/blocked')) {      const u = new URL(req.url, 'http://x');
       const ip = u.searchParams.get('ip'), sid = u.searchParams.get('sid'), acct = u.searchParams.get('acct');
       let n = (ip && IP_RE.test(ip) ? blockedCount.get(ip) : 0) + (sid ? blockedCount.get(`t:${sid}`) : 0);
       if (acct) for (const [tip, user] of bound) if (user === acct) n += blockedCount.get(tip);
       return agentJson(res, 200, { blocked: n });
     }
     agentJson(res, 404, { error: 'not_found' });
-  } catch { agentJson(res, 500, { error: 'wg_failed' }); }
+  } catch (e) { console.error('agent: ' + e.message); agentJson(res, 500, { error: 'wg_failed' }); }
 };
 
 export function start() {
@@ -398,7 +578,10 @@ export function start() {
   proxy.on('clientError', (e, s) => s.destroy());
   proxy.headersTimeout = 20_000; proxy.requestTimeout = 0;
   const agentServer = tls ? https.createServer(tls, agentHandler) : http.createServer(agentHandler);
-  if (DNS_LISTEN) startDnsFilter({ listen: DNS_LISTEN, upstream: DNS_UPSTREAM, list: () => blocklist, counter: blockedCount, allows: (ip) => unblocked.has(ip) })
+  if (DNS_LISTEN) startDnsFilter({
+    listen: DNS_LISTEN, upstream: DNS_UPSTREAM, list: () => blocklist, counter: blockedCount, allows: (ip) => unblocked.has(ip),
+    ...(geo ? { geoMatch: (name, ip) => !!(geo && geoPeers.has(ip) && geo.blocksDomain(name)) } : {}),
+  })
     .catch((e) => console.error(`dns filter: ${e.message}`));
   const hook = http.createServer(hookHandler);
   return Promise.all([

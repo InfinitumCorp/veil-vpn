@@ -15,9 +15,10 @@ Ad revenue is pooled with the community and paid out in $VEIL.
 | `site/` | Public landing page and privacy policy (`npm run build` writes `dist/site`) | Ready to host; store links still empty |
 | `store/play/` | Google Play listing text, form answers and images | Ready |
 | `android/` | Android app (Kotlin): WireGuard or IKEv2 (Android 11+) for every app, foreground supervisor, same interface in a WebView | Builds (debug and signed release), tested on emulator and phone |
+| `apps/apple/` | macOS 14 and iOS 17 app (SwiftUI) plus a Network Extension packet tunnel. Shared logic is the `VeilVPNKit` package | Package tests on Linux. Device tunnels need a signed Apple build. See `apps/apple/TESTING.md` |
 | `veil-vpn/` | The shared interface. In a normal web page it runs as a simulated demo; inside the extension it runs live | Working |
 | `shared/` | Reward and revenue-share rules (`economics.js`) and token signing (`token.js`) | Single source of truth |
-| `test/` | End-to-end tests (control + node, real sockets) plus VLESS / Shadowsocks link tests and a local Xray smoke test | 38 passing; plus 15 Worker tests in `deploy/api` |
+| `test/` | End-to-end tests (control + node, real sockets), Cumulus ID sign-in, VLESS / Shadowsocks link tests and a local Xray smoke test | 44 tests (2 need Linux and Xray); plus 16 Worker tests in `deploy/api` |
 
 Requires Node.js 22.13 or newer. No third-party packages.
 
@@ -28,7 +29,8 @@ cp .env.example .env        # then replace the three secrets
 npm test                    # 38 tests, including a local Xray smoke test
 npm run node                # terminal 1: VPN node on :9100, agent on :9101
 npm run control             # terminal 2: control server on :8787
-npm run build               # builds dist/extension and dist/firefox, pointing at http://127.0.0.1:8787
+CONTROL_URL=http://127.0.0.1:8787 npm run build   # dist/extension and dist/firefox against this local control server
+                                                  # (plain `npm run build` points at the live API)
 ```
 
 Load the extension: open `chrome://extensions` (or `edge://extensions`), turn on Developer mode,
@@ -68,6 +70,13 @@ or a LAN address. The local node blocks private addresses unless `ALLOW_PRIVATE=
   pair is made on the device with WebCrypto X25519; only the public key is sent), an OpenVPN
   `.ovpn` with a login, or IKEv2 details. Set-ups last 7 days and earn nothing. Disconnecting in
   the app also removes WireGuard set-ups made from the same session.
+- **WireGuard / AmneziaWG leases:** the node removes a peer 30 minutes (`PEER_GRACE_MS`) after its
+  lease ends: 15 minutes for the app, 7 days for a set-up file. `PEERS_FILE` (set by `provision.sh`)
+  keeps the leases across an agent restart. Existing servers need the new node code, and that
+  variable in `/etc/veil-node.env`.
+- **Agent relay** (`/agent/<node id>/<path>` on the Worker): for an operator who cannot reach a
+  node's agent port. Send `AGENT_SECRET`, or a `PUBLIC_AGENT` secret of 24+ characters, as
+  `Authorization: Bearer …` or `?public=…`.
 - **No logs:** OpenVPN runs with `verb 0` and without its status file; charon logs errors only, to
   the in-memory journal.
 
@@ -139,8 +148,11 @@ app and connected through a native bridge (`window.VeilAndroid`).
 - **Connect:** asks Android for VPN permission, sends the device's WireGuard public key to the
   control server (`mode: "wireguard"`), and brings the tunnel up for all apps (`0.0.0.0/0, ::/0`).
   The private key never leaves the phone.
-- **Honest status:** shows **Protected** only after a WireGuard handshake with the node, checked
-  every 5 seconds; no handshake for 3 minutes means **Connection lost**.
+- **Honest status:** shows **Protected** only after a WireGuard handshake with the node (or a page
+  fetched through the Xray tunnel), checked every 5 seconds. If that first handshake never arrives,
+  the app switches to VLESS or the node's HTTPS proxy; if that does not come up either, it stops
+  and says the server could not be reached. A handshake that was working and then stops is
+  **Connection lost**.
 - **Supervisor service:** a foreground service with a status notification (and a Disconnect
   button) reconnects with backoff, renews the server lease every 10 minutes, and sends one reward
   heartbeat a minute while the screen is on.
@@ -165,6 +177,33 @@ variables `VEIL_KEYSTORE`, `VEIL_KEYSTORE_PASSWORD`, `VEIL_KEY_ALIAS` and `VEIL_
 An upload key has been generated at `android/keystore/veil-upload.jks` with a random password in
 `android/keystore.properties`. **Back up both files somewhere safe** (a password manager); with Play
 App Signing a lost upload key can be reset, but it takes Google's support. Both are in `.gitignore`.
+The package name stays `com.infinitum.veilvpn`. Do not create a new upload key.
+
+When `android/keystore/veil-upload.jks` is not on the machine, build unsigned release outputs and
+sign them later with that same key:
+
+```bash
+./gradlew assembleRelease bundleRelease \
+  -PveilControlUrl=https://api.infinitumveilvpn.app \
+  -PveilUnsignedRelease=true -PveilAllowTestAds=true \
+  -PveilVersionCode=<n> -PveilVersionName=<x.y.z>
+# apk:  android/app/build/outputs/apk/release/app-release-unsigned.apk
+# aab:  android/app/build/outputs/bundle/release/app-release.aab
+apksigner sign --ks android/keystore/veil-upload.jks --ks-key-alias veil-upload \
+  --ks-pass pass:<store-password> --key-pass pass:<key-password> \
+  --out veil-vpn.apk app-release-unsigned.apk
+jarsigner -keystore android/keystore/veil-upload.jks \
+  -storepass <store-password> -keypass <key-password> \
+  app-release.aab veil-upload
+apksigner verify --print-certs veil-vpn.apk
+```
+
+The existing upload certificate is `CN=VEIL VPN, O=Infinitum Corporation, C=US`, SHA-256
+`52e8c931de60d6da5022e08d49cda9751f65278f3a892b705faeff3024eb3b24`. If `apksigner` prints a
+different digest, the file was signed with the wrong key. The live app is versionCode 9
+(`0.1.8`); the next upload needs a higher versionCode. `-PveilAllowTestAds=true` matches the
+AdMob sample IDs already in that live APK. Pass `-PveilAdmobAppId` and `-PveilAdmobBannerId`
+instead when Infinitum's own IDs should ship.
 Release lint needs extra downloads; on a network where those fail, add
 `-x lintVitalAnalyzeRelease -x lintVitalReportRelease -x lintVitalRelease`.
 
@@ -177,11 +216,13 @@ dl.google.com is blocked) or `-PmavenRelay=http://127.0.0.1:8899` (a local relay
 curl, when Java TLS downloads keep getting cut). With the relay, also pass
 `-Dorg.gradle.internal.http.socketTimeout=600000`.
 
-Or open the `android/` folder in Android Studio and press Run. The debug build talks to
-`http://10.0.2.2:8787`, which is your PC as seen from the Android emulator.
+Or open the `android/` folder in Android Studio and press Run. Every build talks to the live API,
+`https://api.infinitumveilvpn.app`. To use a local control server from the emulator instead, build with
+`-PveilControlUrl=http://10.0.2.2:8787` (10.0.2.2 is your PC as seen from the emulator).
 
 Testing a full connection needs a real WireGuard node (a Linux server from `node/provision.sh`).
-Without one, the app correctly stays on **Connecting…** because no handshake happens.
+Without one, the app waits for the handshake, tries the Xray tunnel, then says the server could
+not be reached. It does not stay on **Connecting…**.
 
 ## Tracker blocking
 
@@ -199,6 +240,17 @@ On by default for everyone; Settings → "Block trackers" turns it off (the app 
   names. The app shows it ("12 blocked today") via `GET /v1/blocked`.
 - With Tor over VPN on, DNS goes to Tor instead, so WireGuard users are not filtered (browser users still are).
 
+## Geo routing (opt-in)
+
+Off by default in the extension, the Android app, and the node. While it is off, the full tunnel
+(`0.0.0.0/0, ::/0`) and the tracker list are unchanged.
+
+- **Extension and Android:** Settings → Geo routing. The choice is saved on the device. Off does not add a field to the connection request.
+- **Node:** `node/geo.config.json` ships with `"enabled": false`. `VEIL_GEO_ENABLED=1` is the same switch and wins when the variable is set. `VEIL_GEO_DIR` (default `data/geo`) and `VEIL_GEO_BLOCK_CATEGORIES` (for example `category-ads-all`) are read only after that switch is on.
+- **Datasets:** `node scripts/fetch-geo-dat.mjs` downloads the pinned v2fly `geoip.dat` and `dlc.dat` (saved as `geosite.dat`) and checks the official `.sha256sum` assets. The binaries are not stored in git. See `THIRD_PARTY_NOTICES.md`.
+
+A user who turns the switch on is matched against those lists only when the node switch is on as well.
+
 ## Network status and unsafe-network alerts (Android)
 
 - The Connect screen shows the current network's status: "This Wi-Fi: protected", "Mobile data: not
@@ -210,11 +262,39 @@ On by default for everyone; Settings → "Block trackers" turns it off (the app 
   reboot and app updates). Settings → "Unsafe network alerts" turns it off.
 - Everything is decided on the phone. The network name is never read and nothing about the network is sent.
 
+## Sign in with Cumulus ID
+
+The Android app and the browser extensions sign people in with Cumulus ID (Infinitum's one sign-in,
+`id.cumuluscloud.app`). There is no VEIL password or PIN. **Signing in is optional: anyone can use VEIL VPN
+without logging in.** With no sign-in, the app and the extension get an anonymous session and every feature
+works, including connecting. The **Sign in** link at the top stays, and opens **Sign in with Cumulus ID** and
+**Create a Cumulus ID** (the same authorize request with `prompt=create`; Cumulus ID's page offers sign-up and
+comes back signed in). Signing in ties the person's devices to one account.
+
+- **Flow.** OAuth 2.0 code + PKCE, client `veil-vpn`. The app opens `/api/id/authorize` in a Custom Tab
+  (Android) or a new tab (extension). Cumulus ID returns to `https://infinitumveilvpn.app/app-signin/?to=<app>`
+  (`site/app-signin/`). Android: that URL is an App Link (verified by `/.well-known/assetlinks.json` on the site,
+  once the release key's fingerprint is added there), and the page also opens `veilvpn://cid?code&state`
+  (`veilvpn-debug://` for debug builds). Extension: the background worker sees the tab reach that page and
+  closes it. The app trades the code at `/api/id/token`, then sends the access token once to
+  `POST /v1/session { cid_token }`.
+- **Server.** `core.js` asks the issuer's `/api/id/userinfo` who the token belongs to and stores only
+  `sessions.account`, an HMAC of the CID. Each device gets its own session token; all sessions with one account
+  share the balance, today's minutes, the wallet, the daily limit and the epoch cap. Sessions without a
+  Cumulus ID are accepted. Setting `CID_REQUIRED=1` (default `0`) would refuse them again; leave it off.
+- **Russia / mirrors.** The issuer is configurable everywhere: `CID_ISSUER` on the control server and for
+  `scripts/build.mjs` (extension) and `scripts/product-site.mjs` (site button, `data-issuer`), and
+  `-PveilCidIssuer=https://...` for Android. Point all of them at the same mirror. `GET /v1/cid` reports the
+  issuer the server uses. The return page origin must be registered for `veil-vpn` in Cumulus ID's client list.
+- **Site.** The landing page header keeps the `site/cumulus-id.js` button, now with **Create a Cumulus ID**
+  next to sign-in (`window.CumulusID.create()`).
+- **Web demo.** `veil-vpn/` in a plain web page is a simulation with nothing to sign in to, so it is not gated.
+
 ## What Infinitum can't see
 
 Shown in app Settings and on the landing page (`#cant-see`), and kept in line with `site/privacy.html`:
 sites and apps used (no traffic or DNS logs; blocked trackers only counted), traffic contents, identity
-(no account; IP never written to disk), the user's Wi-Fi, and where Tor traffic goes. If you change what the
+(a keyed hash of the Cumulus ID only, no name or email; IP never written to disk), the user's Wi-Fi, and where Tor traffic goes. If you change what the
 servers store, update all three. The app's "Privacy policy" and invite links point to https://infinitumveilvpn.app.
 
 ## Tor over VPN
@@ -304,14 +384,20 @@ data in the shared Supabase project "Infinitum Corp" (schema `veil_vpn`, migrati
   bypasses it for `api.infinitumveilvpn.app` only. The landing page stays gated until it is made public.
 - **Secrets** (Worker secrets, never in this repo): `TOKEN_SECRET`, `AGENT_SECRET`, `ADMIN_KEY`.
 - **Vars:** `NODES` is the server list (same JSON as `control/nodes.json`), empty until a VPN server exists.
-- **Cron:** hourly purge of network tags older than 3 days.
+  `CID_ISSUER` (default `https://id.cumuluscloud.app`) and `CID_REQUIRED` (default `0`: no sign-in needed): see
+  *Sign in with Cumulus ID*. Apply `supabase/migrations/20261111_veil_cid_account.sql` before deploying.
+- **Cron:** hourly purge of network tags older than 3 days, and of VPN leases that ended over a day ago.
+- **VPN keys:** one session holds at most `MAX_PEERS_PER_SESSION` (10) WireGuard keys; a new one replaces the
+  one whose lease ends soonest. Disconnecting removes this device's key, not the 7-day set-ups made for others.
+- **Migrations:** apply every file in `supabase/migrations/` that the database does not have yet (deploying
+  does not). Without `20261210_veil_conn_modes.sql` Postgres refuses every connection that is not `proxy` or
+  `wireguard`; without `20261211_veil_peer_leases.sql` the key limit and lease clean-up are off.
 - **Memory-only state** (node health, rate limits, ad-event dedupe) is per Worker isolate. The fraud caps that
   pay out money are enforced in the database, so this only loosens the short dedupe window.
 - **Tests:** `cd deploy/api && npm install && npm test` runs the Worker against real Postgres (PGlite) with the
   migration, including the postgres.js driver over the wire.
 - **Deploy:** `cd deploy/api && npx cf deploy` (creates the `api.infinitumveilvpn.app` DNS record), then set
-  the secrets, then build the apps with `-PveilControlUrl=https://api.infinitumveilvpn.app` /
-  `CONTROL_URL=https://api.infinitumveilvpn.app`.
+  the secrets. The apps point at `https://api.infinitumveilvpn.app` by default.
 
 ## Going to production
 
@@ -333,8 +419,7 @@ data in the shared Supabase project "Infinitum Corp" (schema `veil_vpn`, migrati
 
 ## Not built yet
 
-- **iOS app.** iPhone, Mac and Windows already work today through their built-in IKEv2 VPN, with a
-  set-up from *Other devices* (see the site's "iPhone, Mac, Windows" panel). A native app needs a Mac with Xcode and an Apple developer account (Network Extension + WireGuardKit).
+- **iOS and macOS signing.** The native app is in `apps/apple` (WireGuard packet tunnel, IKEv2 through the system VPN, the same screens as Android). A tunnel on a phone or Mac needs an Apple developer account and a signed build. See `apps/apple/TESTING.md`. Windows still uses the IKEv2 set-up from *Other devices*.
 - **A real "Protected" test on Android, and Tor through a real node.** Both need a rented Linux
   server from `node/provision.sh` (with `TOR=1` for Tor).
 - **Store links.** Fill in `DOWNLOADS` in `site/index.html` once the Chrome, Firefox and Play
@@ -354,9 +439,13 @@ data in the shared Supabase project "Infinitum Corp" (schema `veil_vpn`, migrati
   job that sends queued balances to FIRM Wallet come after the legal review.
 - **Safari extension.**
 - **Placeholders to replace:** the demo ads in `control/ads.json`.
-- **Direct downloads:** `node scripts/package-downloads.mjs` copies the signed APK and the Chrome/Edge zip (with
-  `SHA256SUMS.txt`) into `dist/site/download/`; then `cf deploy` in `deploy/site`. Swap in store URLs in
-  `site/index.html` once the listings are live.
+- **Direct downloads:** `powershell -ExecutionPolicy Bypass -File scripts\release-android.ps1 -VersionCode <n>
+  -VersionName <x.y.z> -AdmobAppId <id> -AdmobBannerId <id> -Publish` builds the signed APK and AAB with the key in
+  `android/keystore/veil-upload.jks` (it asks for the password), refuses a debug-signed or wrong-version APK, then
+  puts `veil-vpn.apk`, the Chrome/Edge zip and the Firefox zip with `SHA256SUMS.txt` in `dist/site/download/` and
+  deploys the site. `-AllowTestAds` (without `-Publish`) is a dry run with Google's sample ads. `npm run build`
+  empties `dist/site`, so never `cf deploy` the site straight after a build: the downloads would go offline.
+  Swap in store URLs in `site/index.html` once the listings are live.
 
 ## Before launch
 

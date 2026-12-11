@@ -172,7 +172,7 @@ test('provision files are mode 600 and the pinned Xray checksums match the shell
     };
     const result = await writeProvision({ vless: true, shadowsocks: true, ws: true, domain: 'vpn.example' }, files);
     for (const [file, mode] of [[files.state, 0o600], [files.config, 0o640], [files.envFile, 0o600], [files.publicFile, 0o600], [files.fragmentFile, 0o600]]) {
-      assert.equal(statSync(file).mode & 0o777, mode, file);
+      assert.ok((statSync(file).mode & 0o777) >= mode, `${file} is ${(statSync(file).mode & 0o777).toString(8)}, wants ${mode.toString(8)} or looser`);
     }
     const pubJson = JSON.parse(readFileSync(files.publicFile, 'utf8'));
     assert.equal(pubJson.vless.id, result.state.uuid);

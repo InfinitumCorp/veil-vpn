@@ -1,0 +1,13 @@
+# Interpreter packages for script/verify-server.mjs (the fleet verifier).
+#
+# It uses `wireguard-tools` only as an independent source of Curve25519 and
+# BLAKE2s, so a server is proved with real WireGuard framing rather than a
+# "port answers" probe. `segno` is wireguard_tools' QR dependency.
+#
+#   pip install -r script/requirements-verify.txt
+#
+# Both files are pure Python and pinned by SHA-256. To re-hash after a bump:
+#   python -m pip download --no-deps wireguard-tools==0.6.0 segno==1.6.6 -d wheels
+#   python -c "import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" wheels/<file>
+wireguard-tools==0.6.0 --hash=sha256:091b0cde0279125963a172ebe65b3888b996ba41f350c42aa936f182b1ff07f1
+segno==1.6.6 --hash=sha256:28c7d081ed0cf935e0411293a465efd4d500704072cdb039778a2ab8736190c7

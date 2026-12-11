@@ -413,6 +413,8 @@ echo "==> VEIL node service"
 id veil >/dev/null 2>&1 || useradd --system --home "$APP_DIR" --shell /usr/sbin/nologin veil
 mkdir -p "$APP_DIR"
 cp -r "$(dirname "$0")/../node" "$(dirname "$0")/../shared" "$APP_DIR/"
+# node.js encrypts its accounts file with the vendored inf512 library; without it the agent cannot start.
+cp -r "$(dirname "$0")/../third_party" "$APP_DIR/"
 printf '{"type":"module"}\n' > "$APP_DIR/package.json"
 cat > /etc/veil-node.env <<EOF
 NODE_ENV=production
@@ -429,6 +431,7 @@ DNS_LISTEN=10.66.0.1:53
 DNS_UPSTREAM=127.0.0.1:5335
 BLOCKLIST=${APP_DIR}/node/blocklist.txt,/var/lib/veil/blocklist-extra.txt
 ACCOUNTS_FILE=/var/lib/veil/accounts.json
+PEERS_FILE=/run/veil-peers.json
 HOOK_PORT=9102
 EOF
 [ "$TOR" = 1 ] && echo "TOR_SOCKS=127.0.0.1:9050" >> /etc/veil-node.env
