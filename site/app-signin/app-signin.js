@@ -3,12 +3,20 @@
   const q = new URLSearchParams(location.search);
   const to = q.get('to') || '';
   const code = q.get('code') || '', state = q.get('state') || '';
+  const error = q.get('error') || '';
   const $ = (id) => document.getElementById(id);
   const say = (h, p) => { $('msg').textContent = h; $('sub').textContent = p; };
-  if (!code || !state) { say('Sign-in did not finish.', 'Open VEIL VPN and try again.'); return; }
   // Android app: hand the one-time code to the app over its own link scheme.
   const SCHEMES = ['veilvpn', 'veilvpn-debug'];
-  if (SCHEMES.includes(to)) {
+  const app = SCHEMES.includes(to);
+  if (!code || !state) {
+    say('Sign-in did not finish.', 'Open VEIL VPN and try again.');
+    // Cancelled or refused at Cumulus ID: tell the app too, so its pending sign-in ends and it
+    // shows the error (it checks the state itself). The page stays as it is.
+    if (app && error && state) location.replace(`${to}://cid?${new URLSearchParams({ error, state })}`);
+    return;
+  }
+  if (app) {
     const url = `${to}://cid?${new URLSearchParams({ code, state })}`;
     const a = $('open'); a.href = url; a.hidden = false;
     say('Signed in.', 'Tap Open VEIL VPN if the app did not open by itself.');
