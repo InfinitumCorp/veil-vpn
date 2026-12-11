@@ -19,19 +19,30 @@ class XrayVpnService : VpnService() {
         const val MTU = 1500
         private const val ACTION_START = "start"
         private const val ACTION_STOP = "stop"
+        private const val EXTRA_SEQ = "seq"
 
         @Volatile private var pendingConfig: String? = null
         @Volatile private var result: Throwable? = null
         @Volatile private var started: CountDownLatch? = null
         @Volatile private var running: XrayVpnService? = null
+        /** Numbers each [start]; a START intent from an earlier, abandoned [start] is ignored. */
+        private val seq = java.util.concurrent.atomic.AtomicLong()
 
         /** Starts (or restarts) the tunnel with [config] and waits until Xray runs. Throws if it did not start. */
         fun start(ctx: Context, config: String) {
             if (VpnService.prepare(ctx) != null) throw ApiError("vpn_permission_denied")
             val latch = CountDownLatch(1)
+            val n = seq.incrementAndGet()
             pendingConfig = config; result = null; started = latch
-            ctx.startService(Intent(ctx, XrayVpnService::class.java).setAction(ACTION_START))
-            if (!latch.await(15, TimeUnit.SECONDS)) throw IllegalStateException("xray_start_timeout")
+            ctx.startService(Intent(ctx, XrayVpnService::class.java).setAction(ACTION_START).putExtra(EXTRA_SEQ, n))
+            if (!latch.await(15, TimeUnit.SECONDS)) {
+                // The START may still run later (busy main thread, slow Xray). [stop] would do nothing yet
+                // (nothing is up), and that tunnel would then come up with the app showing off. Abandon this
+                // start and queue a STOP behind it, so it is torn down if it does come up.
+                seq.compareAndSet(n, n + 1)
+                ctx.startService(Intent(ctx, XrayVpnService::class.java).setAction(ACTION_STOP))
+                throw IllegalStateException("xray_start_timeout")
+            }
             result?.let { throw it }
         }
 
@@ -48,6 +59,7 @@ class XrayVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
+                if (intent.getLongExtra(EXTRA_SEQ, -1L) != seq.get()) return START_NOT_STICKY   // abandoned
                 val latch = started
                 try {
                     val cfg = pendingConfig ?: throw IllegalStateException("no_config")
