@@ -76,15 +76,27 @@ async function signIn({ create = false } = {}) {
   await set('local', 'cidTab', tab.id);
   return { opened: true };
 }
+// The return URL can be reported twice (redirect, reload) before the first trade is done; both
+// would read the same pending sign-in, and the second trade of the one-time code fails and shows an
+// error over a sign-in that worked. One trade per state at a time.
+const finishing = new Set();
 async function finishSignIn(url, tabId) {
-  const pending = await get('local', 'cidPending');
   const q = new URL(url).searchParams;
+  const st = q.get('state');
+  if (finishing.has(st)) return;
+  finishing.add(st);
+  try { await finishOnce(q, tabId); } finally { finishing.delete(st); }
+}
+async function finishOnce(q, tabId) {
+  const pending = await get('local', 'cidPending');
   if (!pending || Date.now() - pending.at > 30 * 60_000) return;
   // Any page can send a tab to the return URL with a code. One that does not carry this sign-in's
   // state is not ours: leave it, and keep the pending sign-in so it cannot be cancelled that way.
   if (q.get('state') !== pending.state) return;
   await S.local.remove('cidPending');
   try {
+    // Cumulus ID sends the person back with ?error= (and no code) when they cancel or it refuses.
+    if (!q.get('code')) throw new Error('cid_failed');
     let tok;
     try {
       const r = await fetch(new URL('/api/id/token', CID_ISSUER), {
@@ -124,7 +136,7 @@ async function signOut() {
   return { signedIn: false };
 }
 chrome.tabs.onUpdated.addListener((tabId, info) => {
-  if (info.url && info.url.startsWith(CID_RETURN.split('?')[0]) && new URL(info.url).searchParams.has('code')) finishSignIn(info.url, tabId);
+  if (info.url && info.url.startsWith(CID_RETURN.split('?')[0]) && ['code', 'error'].some((k) => new URL(info.url).searchParams.has(k))) finishSignIn(info.url, tabId);
 });
 
 // ---------- proxy control ----------
@@ -238,20 +250,23 @@ let healing = false;
 async function heal(server) {
   if (healing) return;
   healing = true;
-  const c = await get('session', 'conn');
-  // Only a connection that is still wanted: a late failure must not revive one the person ended.
-  if ((c?.state !== 'on' && c?.state !== 'error') || c.server !== server) { healing = false; return; }
-  await set('session', 'conn', { ...c, state: 'error' });
-  const kill = (await settings()).kill;
-  if (!kill) await clearProxy();
-  for (let wait = 3000; ; wait = Math.min(wait * 2, 60_000)) {
-    await new Promise((r) => setTimeout(r, wait));
-    const now = await get('session', 'conn');
-    if (!now || now.state !== 'error') break;            // user disconnected meanwhile
-    try { await connect(server, { reconnect: true }); break; }
-    catch { if (!kill) await clearProxy(); }               // stay in error; kill switch keeps blocking
-  }
-  healing = false;
+  // Always let go of the flag: if anything here throws, a stuck flag would turn every later heal()
+  // into a no-op, and the kill switch would block traffic with nothing left trying to reconnect.
+  try {
+    const c = await get('session', 'conn');
+    // Only a connection that is still wanted: a late failure must not revive one the person ended.
+    if ((c?.state !== 'on' && c?.state !== 'error') || c.server !== server) return;
+    await set('session', 'conn', { ...c, state: 'error' });
+    const kill = (await settings()).kill;
+    if (!kill) await clearProxy();
+    for (let wait = 3000; ; wait = Math.min(wait * 2, 60_000)) {
+      await new Promise((r) => setTimeout(r, wait));
+      const now = await get('session', 'conn');
+      if (!now || now.state !== 'error') break;            // user disconnected meanwhile
+      try { await connect(server, { reconnect: true }); break; }
+      catch { if (!kill) await clearProxy(); }               // stay in error; kill switch keeps blocking
+    }
+  } finally { healing = false; }
 }
 const onProxyDown = async () => {
   const c = await get('session', 'conn');

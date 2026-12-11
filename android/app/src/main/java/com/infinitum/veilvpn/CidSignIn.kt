@@ -59,7 +59,8 @@ object CidSignIn {
     /** True when [uri] is a sign-in coming back to this app. */
     // isHierarchical first: any app can send this exported activity "mailto:x", and reading a query
     // parameter from such a URI throws, which would take the app and its tunnel down.
-    fun isReturn(uri: Uri?): Boolean = uri != null && uri.isHierarchical && uri.getQueryParameter("code") != null && (
+    fun isReturn(uri: Uri?): Boolean = uri != null && uri.isHierarchical &&
+        (uri.getQueryParameter("code") != null || uri.getQueryParameter("error") != null) && (
         (uri.scheme == BuildConfig.CID_SCHEME && uri.host == "cid") ||
             (uri.scheme == "https" && uri.host == Uri.parse(BuildConfig.CID_RETURN).host && uri.path?.startsWith("/app-signin") == true))
 
@@ -76,6 +77,8 @@ object CidSignIn {
         p.edit().remove("cid_verifier").remove("cid_state").remove("cid_at").apply()
         try {
             if (verifier == null || state == null || !fresh) throw ApiError("cid_mismatch")
+            // Cumulus ID sends ?error= and no code when the person cancels or it refuses the sign-in.
+            if (uri.getQueryParameter("code") == null) throw ApiError("cid_failed")
             val tok = post("$issuer/api/id/token", JSONObject()
                 .put("code", uri.getQueryParameter("code")).put("code_verifier", verifier)
                 .put("client_id", CLIENT).put("redirect_uri", BuildConfig.CID_RETURN))

@@ -113,3 +113,14 @@ test('an abandoned connect that fails does not undo the newer one', async () => 
   assert.equal(s.server, 'a');
   assert.ok(proxy);
 });
+
+test('a reconnect that throws does not stop later heartbeats from reconnecting', { timeout: 15_000 }, async () => {
+  areas.session.set('conn', { state: 'error', server: 'a', since: 1 });
+  const realSet = chrome.storage.session.set;
+  chrome.storage.session.set = async () => { chrome.storage.session.set = realSet; throw new Error('storage gone'); };
+  await assert.rejects(listeners.alarm({ name: 'heartbeat' }), /storage gone/);
+  // The next heartbeat must try again, not find the reconnect still marked as running.
+  await listeners.alarm({ name: 'heartbeat' });
+  assert.equal((await handlers.state()).state, 'on');
+  assert.ok(proxy);
+});

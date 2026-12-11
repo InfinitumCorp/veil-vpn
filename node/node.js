@@ -268,6 +268,9 @@ const onConnect = async (req, client, head) => {
   if (!a) return deny407(client);
   const { token } = a;
   if ((active.get(token) || 0) >= PER_TOKEN) return client.end(TOO_MANY);
+  // Counted from here, before any await: tunnels opened in parallel would otherwise all pass the
+  // check above while each is still resolving its destination. The client's close releases it.
+  track(token, client);
   const i = req.url.lastIndexOf(':');
   const host = req.url.slice(0, i), port = Number(req.url.slice(i + 1));
   if (blockedHost(a, host)) return client.end(BLOCKED_RESPONSE);
@@ -280,7 +283,6 @@ const onConnect = async (req, client, head) => {
     client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
     if (head?.length) up.write(head);
     up.pipe(client); client.pipe(up);
-    track(token, client);
     // Both ends: destroying only the far one would leave the browser's side open, and counted, for ever.
     up.setTimeout(IDLE_MS, () => { up.destroy(); client.destroy(); });
     up.on('error', () => client.destroy());
@@ -296,7 +298,6 @@ const onConnect = async (req, client, head) => {
     if (head?.length) upstream.write(head);
     upstream.pipe(client); client.pipe(upstream);
   });
-  track(token, client);
   upstream.setTimeout(IDLE_MS, () => { upstream.destroy(); client.destroy(); });
   upstream.on('error', () => client.destroy());
   client.on('close', () => upstream.destroy());
@@ -307,6 +308,7 @@ const onRequest = async (req, res) => {
   if (!a) { res.writeHead(407, { 'proxy-authenticate': 'Basic realm="VEIL"', 'content-length': 0 }); return res.end(); }
   const { token } = a;
   if ((active.get(token) || 0) >= PER_TOKEN) { res.writeHead(429, { 'content-length': 0 }); return res.end(); }
+  track(token, res);   // before any await, as for CONNECT; the response's close releases it
   let target;
   try { target = new URL(req.url); } catch { res.writeHead(400); return res.end(); }
   if (target.protocol !== 'http:') { res.writeHead(400); return res.end(); }
@@ -332,7 +334,6 @@ const onRequest = async (req, res) => {
       r.pipe(res);
     });
   } catch { return bad(); }
-  track(token, res);
   up.setTimeout(IDLE_MS, () => up.destroy(new Error('idle')));
   up.on('error', bad);
   res.once('close', () => up.destroy());

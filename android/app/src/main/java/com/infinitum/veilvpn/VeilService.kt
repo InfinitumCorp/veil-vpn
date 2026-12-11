@@ -98,14 +98,15 @@ class VeilService : Service() {
             if (err != null) {
                 // not_connected: the user disconnected meanwhile, so there is nothing to report.
                 val code = (err as? ApiError)?.code ?: "handshake_timeout"
-                if (giveUpOnFailure && code != "not_connected") giveUp(code)
+                // A newer connect or disconnect cancelled this job: the tunnel is theirs now, leave it.
+                if (giveUpOnFailure && code != "not_connected" && currentCoroutineContext().isActive) giveUp(code)
                 return false
             }
             delay(2_000)
             return true
         }
 
-        while (scope.isActive) {
+        while (currentCoroutineContext().isActive) {
             val now = System.currentTimeMillis()
             val st = Vpn.check(this)
             val label = when (st) {
@@ -130,7 +131,8 @@ class VeilService : Service() {
                     continue
                 }
                 ConnectWatch.Action.FAIL -> {
-                    if (!scope.isActive) return
+                    // `scope` stays active until the service ends; this job's own state says whether it still owns the tunnel.
+                    if (!currentCoroutineContext().isActive) return
                     giveUp("handshake_timeout")
                     return
                 }

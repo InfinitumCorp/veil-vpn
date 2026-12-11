@@ -131,3 +131,27 @@ test('a tunnel closed for being idle closes the client side too', { timeout: 500
   for (const c of held) c.destroy();
   silent.close();
 });
+
+test('tunnels opened all at once still stop at the per-token limit', { timeout: 5000 }, async () => {
+  const held = [];
+  const silent = net.createServer((c) => { held.push(c); c.on('error', () => {}); });
+  await new Promise((r) => silent.listen(0, r));   // every interface: localhost may be ::1 or 127.0.0.1
+  // A name, not an address: resolving it is the wait during which parallel tunnels used to slip past.
+  const dest = `localhost:${silent.address().port}`;
+  const token = auth();
+  const open = () => new Promise((resolve) => {
+    const c = net.connect(19600, '127.0.0.1', () => c.write(`CONNECT ${dest} HTTP/1.1\r\nHost: ${dest}\r\nProxy-Authorization: ${token}\r\n\r\n`));
+    c.on('error', () => {});
+    c.once('data', (d) => resolve({ c, status: Number(String(d).split(' ')[1]) }));
+    c.once('close', () => resolve({ c, status: 0 }));
+  });
+  const all = await Promise.all(Array.from({ length: 8 }, open));
+  const statuses = all.map((x) => x.status);
+  assert.equal(statuses.filter((s) => s === 200).length, 3, statuses.join(','));
+  assert.equal(statuses.filter((s) => s === 429).length, 5, statuses.join(','));
+  for (const { c } of all) c.destroy();
+  for (const c of held) c.destroy();
+  silent.close();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal((await health()).tunnels, 0);
+});

@@ -129,6 +129,13 @@ test('cidr and domain rules match the v2ray types', () => {
   assert.equal(match.blocksIp('1.2.3.255'), true);
   assert.equal(match.blocksIp('1.2.4.0'), false);
   assert.equal(match.blocksIp('::ffff:1.2.3.4'), true);
+  // The same IPv4-mapped address written other ways reaches the same IPv4 host.
+  assert.equal(match.blocksIp('::ffff:102:304'), true);
+  assert.equal(match.blocksIp('[::FFFF:102:304]'), true);
+  assert.equal(match.blocksIp('0:0:0:0:0:ffff:1.2.3.4'), true);
+  assert.equal(match.blocksIp('0:0:0:0:0:ffff:102:304'), true);
+  assert.equal(match.blocksIp('::ffff:102:404'), false);
+  assert.equal(parseIp('::102:304').v4, null);
   assert.equal(match.blocksIp('2001:db8::1'), true);
   assert.equal(match.blocksIp('2001:db9::1'), false);
   assert.equal(match.blocksIp('2001:db8:1000::'), true);
