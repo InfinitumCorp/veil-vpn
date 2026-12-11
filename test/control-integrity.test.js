@@ -188,3 +188,30 @@ test('one ad ticket counts one view, however often it is sent', async (ctx) => {
   assert.ok(again[1].pass);
   assert.equal(views(), 1);
 });
+
+test('banning a session also voids what it had already claimed but not been paid', async () => {
+  const cheat = await session();
+  assert.equal((await call('/v1/wallet', { method: 'POST', token: cheat, body: { address: '5'.repeat(40) } })).status, 200);
+  accrue(cheat, '2026-02-01', 100);
+  assert.equal((await call('/v1/claim', { method: 'POST', token: cheat })).body.queued, 1);
+  const queued = async () => (await call('/admin/settlement-queue', { admin: true })).body.queue.some((r) => r.wallet === '5'.repeat(40));
+  assert.equal(await queued(), true);
+  assert.equal((await call('/admin/fraud/ban', { method: 'POST', admin: true, body: { sid: sid(cheat) } })).body.voided, 1);
+  assert.equal(await queued(), false);
+});
+
+test('a ban follows the device and the Cumulus ID into new sessions', async () => {
+  const beat = async (token, device) => {
+    await call('/v1/connect', { method: 'POST', token, device, body: { server: 'a' } });
+    return (await call('/v1/heartbeat', { method: 'POST', token, device, body: { active: true } })).body;
+  };
+  const first = await session('mallory');
+  assert.equal((await beat(first, 'mallory-phone-000001')).credited, true);
+  await call('/admin/fraud/ban', { method: 'POST', admin: true, body: { sid: sid(first) } });
+  // Same person on another device, and a signed-out session on the banned device.
+  assert.equal((await beat(await session('mallory'), 'mallory-laptop-00001')).reason, 'under_review');
+  assert.equal((await beat(await session(), 'mallory-phone-000001')).reason, 'under_review');
+  // Releasing the banned session lifts it.
+  await call('/admin/fraud/release', { method: 'POST', admin: true, body: { sid: sid(first) } });
+  assert.equal((await beat(await session('mallory'), 'mallory-tablet-00001')).credited, true);
+});

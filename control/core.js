@@ -144,12 +144,13 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     return s;
   }
   // Until when this CID has VEIL Premium (ms since epoch), asked of the billing hub with the same
-  // CID token. Any failure means no Premium: ads show, sign-in never fails because of billing.
+  // CID token. 0: no Premium. null: the hub gave no answer, which is not the same as "cancelled".
+  // Sign-in never fails because of billing.
   async function premiumUntil(token) {
     if (!BILLING_ME_URL) return 0;
     try {
       const r = await fetchFn(BILLING_ME_URL, { headers: { authorization: `Bearer ${token}`, accept: 'application/json' }, signal: AbortSignal.timeout(5000) });
-      if (!r.ok) return 0;
+      if (!r.ok) { log.warn?.('premium check failed', r.status); return null; }
       const b = await r.json();
       const p = (Array.isArray(b?.products) ? b.products : [])
         .find((x) => x?.product === 'veil' && x.plan === 'veil_premium' && ['active', 'trialing'].includes(x.status));
@@ -159,7 +160,7 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       return (Number.isFinite(end) ? end : Date.now() + 31 * 86_400_000) + 3 * 86_400_000;
     } catch (e) {
       log.warn?.('premium check failed', e?.message);
-      return 0;
+      return null;
     }
   }
   const isPremium = (s) => num(s?.premium_until) > Date.now();
@@ -368,11 +369,13 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       const cidToken = body.cid_token ?? null;
       if (cidToken == null && CID_REQUIRED) fail(401, 'sign_in_required');
       const account = cidToken == null ? null : await cidAccount(cidToken);
-      const premium = account ? await premiumUntil(cidToken) : 0;
+      const checked = account ? await premiumUntil(cidToken) : 0;
+      // No answer from the billing hub: keep what this person's other devices already have.
+      const premium = checked ?? num((await db.get('SELECT MAX(premium_until) AS p FROM sessions WHERE account = ?', account))?.p);
       const id = randomBytes(12).toString('base64url'); const key = randomBytes(24).toString('base64url');
       await db.run('INSERT INTO sessions (id, key_hash, created, account, premium_until) VALUES (?, ?, ?, ?, ?)', id, hash(key), day(), account, premium);
       // Signing in again after buying (or cancelling) Premium updates every device of this person.
-      if (account) await db.run('UPDATE sessions SET premium_until = ? WHERE account = ?', premium, account);
+      if (account && checked !== null) await db.run('UPDATE sessions SET premium_until = ? WHERE account = ?', premium, account);
       // A wallet already linked on another of this person's devices applies here too: copy the
       // lookup tag for matching and store a fresh envelope bound to THIS session id.
       const w = account && await db.get('SELECT wallet_tag FROM sessions WHERE account = ? AND wallet IS NOT NULL LIMIT 1', account);

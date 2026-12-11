@@ -55,6 +55,9 @@ export function createFraud({ secret, maxMinutes, env }) {
     const cur = await db.get('SELECT device_hash, wallet_tag, flags, account FROM sessions WHERE id = ?', s.id);
     if (flagsOf(cur).some((f) => FLAG_BLOCKS.has(f))) return 'under_review';
     if (!cur.device_hash) return 'device_unverified';
+    // A ban follows the device and the Cumulus ID; otherwise signing in again would start clean.
+    const banned = await db.get(`SELECT 1 AS x FROM sessions WHERE (device_hash = ? OR account = ?) AND flags LIKE '%banned%' LIMIT 1`, cur.device_hash, cur.account);
+    if (banned) return 'under_review';
     // One earning session per device per day (a new session on the same device is a duplicate account).
     const dup = await db.get(`SELECT 1 AS x FROM usage u JOIN sessions s ON s.id = u.sid
       WHERE s.device_hash = ? AND u.day = ? AND u.sid != ? AND u.minutes > 0 LIMIT 1`, cur.device_hash, today, s.id);
@@ -133,7 +136,8 @@ export function createFraud({ secret, maxMinutes, env }) {
   }
   async function ban(db, sid) {
     await addFlag(db, sid, 'banned');
-    return (await db.run(`UPDATE payouts SET status = 'void' WHERE sid = ? AND status IN ('held', 'accrued')`, sid)).changes;
+    // 'queued' too: claimed but not yet paid, so it must not reach the settlement job.
+    return (await db.run(`UPDATE payouts SET status = 'void' WHERE sid = ? AND status IN ('held', 'accrued', 'queued')`, sid)).changes;
   }
   const purge = (db) => db.run('DELETE FROM net_day WHERE day < ?', day(Date.now() - 3 * 86_400_000));
 
