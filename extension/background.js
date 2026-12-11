@@ -80,9 +80,11 @@ async function finishSignIn(url, tabId) {
   const pending = await get('local', 'cidPending');
   const q = new URL(url).searchParams;
   if (!pending || Date.now() - pending.at > 30 * 60_000) return;
+  // Any page can send a tab to the return URL with a code. One that does not carry this sign-in's
+  // state is not ours: leave it, and keep the pending sign-in so it cannot be cancelled that way.
+  if (q.get('state') !== pending.state) return;
   await S.local.remove('cidPending');
   try {
-    if (q.get('state') !== pending.state) throw new Error('cid_mismatch');
     let tok;
     try {
       const r = await fetch(new URL('/api/id/token', CID_ISSUER), {

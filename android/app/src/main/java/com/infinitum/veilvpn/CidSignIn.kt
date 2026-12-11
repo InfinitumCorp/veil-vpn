@@ -69,9 +69,13 @@ object CidSignIn {
         val verifier = p.getString("cid_verifier", null)
         val state = p.getString("cid_state", null)
         val fresh = System.currentTimeMillis() - p.getLong("cid_at", 0) < 30 * 60_000
+        // Any app can hand this exported activity a "code" link. One whose state does not match a
+        // pending, fresh sign-in is not ours: drop it and keep the pending sign-in, so a stray or
+        // hostile link can neither cancel the person's real sign-in nor show them an error.
+        if (verifier != null && state != null && fresh && uri.getQueryParameter("state") != state) return
         p.edit().remove("cid_verifier").remove("cid_state").remove("cid_at").apply()
         try {
-            if (verifier == null || state == null || !fresh || uri.getQueryParameter("state") != state) throw ApiError("cid_mismatch")
+            if (verifier == null || state == null || !fresh) throw ApiError("cid_mismatch")
             val tok = post("$issuer/api/id/token", JSONObject()
                 .put("code", uri.getQueryParameter("code")).put("code_verifier", verifier)
                 .put("client_id", CLIENT).put("redirect_uri", BuildConfig.CID_RETURN))
