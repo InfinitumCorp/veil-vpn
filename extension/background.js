@@ -250,20 +250,23 @@ let healing = false;
 async function heal(server) {
   if (healing) return;
   healing = true;
-  const c = await get('session', 'conn');
-  // Only a connection that is still wanted: a late failure must not revive one the person ended.
-  if ((c?.state !== 'on' && c?.state !== 'error') || c.server !== server) { healing = false; return; }
-  await set('session', 'conn', { ...c, state: 'error' });
-  const kill = (await settings()).kill;
-  if (!kill) await clearProxy();
-  for (let wait = 3000; ; wait = Math.min(wait * 2, 60_000)) {
-    await new Promise((r) => setTimeout(r, wait));
-    const now = await get('session', 'conn');
-    if (!now || now.state !== 'error') break;            // user disconnected meanwhile
-    try { await connect(server, { reconnect: true }); break; }
-    catch { if (!kill) await clearProxy(); }               // stay in error; kill switch keeps blocking
-  }
-  healing = false;
+  // Always let go of the flag: if anything here throws, a stuck flag would turn every later heal()
+  // into a no-op, and the kill switch would block traffic with nothing left trying to reconnect.
+  try {
+    const c = await get('session', 'conn');
+    // Only a connection that is still wanted: a late failure must not revive one the person ended.
+    if ((c?.state !== 'on' && c?.state !== 'error') || c.server !== server) return;
+    await set('session', 'conn', { ...c, state: 'error' });
+    const kill = (await settings()).kill;
+    if (!kill) await clearProxy();
+    for (let wait = 3000; ; wait = Math.min(wait * 2, 60_000)) {
+      await new Promise((r) => setTimeout(r, wait));
+      const now = await get('session', 'conn');
+      if (!now || now.state !== 'error') break;            // user disconnected meanwhile
+      try { await connect(server, { reconnect: true }); break; }
+      catch { if (!kill) await clearProxy(); }               // stay in error; kill switch keeps blocking
+    }
+  } finally { healing = false; }
 }
 const onProxyDown = async () => {
   const c = await get('session', 'conn');
