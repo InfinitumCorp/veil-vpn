@@ -9,63 +9,73 @@ This file mirrors what the shipped CSS uses; the CSS is authoritative if they dr
 
 ## 1. Principles
 
-1. **Corporate blue is the only color.** Everything else is ink on paper. Blue marks *state and
-   intent* (what you pressed, where you are, that you're protected) — never decoration.
-2. **Hairlines over shadows.** Structure comes from 1px `#d6dce1` rules; the only shadow in the
-   system is the apps dropdown (`0 8px 28px rgba(17,24,32,.12)`).
-3. **Flat, square, quiet.** Radius is 0 on every control; only switches (pill), dots and the
-   dropdown round. Weight 400 everywhere except nothing — even headlines are regular weight,
-   carried by tight tracking instead.
-4. **One typeface.** Helvetica Neue from display to labels. Hierarchy = size + letter-spacing +
-   muted-vs-ink, never boldness or family changes.
-5. **Status has exactly three hues:** connected `#0f8a6a`, warning/error `#b42318`,
-   everything else neutral or blue.
+1. **Black, white, and grey only.** Accent is ink (`#111820`). No blue, purple, green, or red.
+2. **Hairlines over shadows.** Structure comes from 1px `#d6dce1` rules. One soft shadow at most.
+   The power control uses a solid 12px `#e9ecef` ring, not a glow.
+3. **Rounded, quiet.** Radius sm 8, md 12, lg 16, xl 24, pill 999. Headlines stay weight 400,
+   carried by tight tracking.
+4. **Helvetica Neue, plus mono for labels.** Display and body are Helvetica Neue. Eyebrows,
+   table heads, and stat labels are 11px mono, uppercase, `+0.08em`, muted.
+5. **Status is weight, border, and fill.** Connected is ink on `#f4f6f8` with a line ring.
+   Warning is muted on `#e9ecef`. Error is black at weight 700 on `#d6dce1`. The word carries
+   the meaning.
 
 ## 2. Color tokens
 
 | Token | Hex | Used for |
 |---|---|---|
-| `paper` | `#ffffff` | Backgrounds |
-| `ink` | `#111820` | Body text |
+| `paper` | `#ffffff` | Cards, header, controls |
+| `canvas` / `subtle` | `#f4f6f8` | App background, quiet fills |
+| `ink` | `#111820` | Body text and accent |
+| `ink-2` | `#232c36` | Secondary ink |
 | `ink-display` | `#000000` | h1/h2 only |
 | `muted` | `#52606b` | Labels, secondary text |
 | `grey` | `#777777` | Fine print |
-| `line` | `#d6dce1` | All hairline rules/borders |
-| `accent` | **`#2454dd`** | Primary buttons, focus rings, active tab/nav underline, switch-checked, meter/load fill, legend lead, KPI accents, `.code` |
-| `ok` | `#0f8a6a` | "Protected" dot, power-on button |
-| `warn` | `#b42318` | Errors, unsafe-network dot |
-| chart scale | `#2454dd #49545e #8fa0ad #c3ccd3 #111820` | Revenue split segments, legend swatches |
+| `line` | `#d6dce1` | Hairline rules |
+| `hairline` | `#ebeff2` | Dividers inside cards |
+| `accent` | **`#111820`** | Same as ink. Primary buttons, focus, active pill, switch, meter |
+| `accent-soft` | `#e9ecef` | Active tab, flag chip, power halo |
+| `ok` / `ok-soft` | `#111820` / `#f4f6f8` | Protected. No green |
+| `warn` / `warn-soft` | `#52606b` / `#e9ecef` | Warning. No amber |
+| `fail` / `fail-soft` | `#000000` / `#d6dce1` | Error, weight 700. No red |
+| chart scale | `#111820 #232c36 #52606b #8fa0ad #c3ccd3` | Revenue split, all grey |
 
-Contrast: accent-on-paper 5.9:1 ✓ · paper-on-accent ✓ · muted-on-paper 7.0:1 ✓.
+Dark mode: canvas `#0c0f12`, paper `#141a20`, ink and accent `#e7edf2`. Same rules.
+
+Contrast: ink-on-paper passes. Paper-on-ink passes. Muted `#52606b` on paper is about 7:1.
 
 ## 3. Typography
 
-Family: `"Helvetica Neue", Helvetica, Arial, sans-serif` — no webfont, no second face.
+Family: `"Helvetica Neue", Helvetica, Arial, sans-serif`. Labels use IBM Plex Mono, then ui-monospace. No webfont is loaded.
 
 | Role | Spec |
 |---|---|
-| Display H1 | 400 / clamp(40→84px) / −0.055em / line-height 1 / second line in `--accent` |
+| Display H1 | 400 / clamp(40→84px) / −0.055em / line-height 1. The second line uses `grey`. |
 | Display H2 | 400 / clamp(30→52px) / −0.045em / 1.05 |
 | Body | 400 / 16px / 1.55 |
-| Label/fine | 400 / 13px / `muted` |
+| Label/eyebrow | 400 / 11px mono / uppercase / `+0.08em` / `muted` |
 | KPI numerals | 400 / clamp(20→26px) / −0.02em |
 | Table/body-small | 400 / 13–14px |
 
-Anti-pattern: no ALL-CAPS eyebrows, no mixed-weight headlines, no second font for data.
+Labels and eyebrows are the only uppercase. Headlines stay weight 400. Mono is for labels and figures, not body copy.
 
 ## 4. Components
 
 | Component | Spec |
 |---|---|
-| Primary button | Solid `accent`, white text, 12px/16px padding, square. Hover: brightness(1.12). Disabled: 30% opacity. |
-| Ghost button | Transparent, 1px `#111820` border, square. Hover: border+text turn `accent`. |
-| Tabs / bottom nav | 13px `muted`; current item `ink` (app top) or `accent` (mobile bottom nav); 2px `accent` underline slides in. |
-| Switch | 40×22 pill; checked track `accent`, knob white, 3px inset. Focus ring 2px offset 2. |
-| Meter / load bar | 2px track `line`; fill `accent`. |
-| Status dots | 8px circle: `ok` protected · `warn` error · `line` off/shield-off. |
-| Hairline sections | Sections separate with 1px `line` top rules; stats/KPI grids use vertical hairlines between cells. |
-| Toast | Fixed bottom-center, `ink` background, paper text. |
-| Ad gate panel | Full-screen `paper` takeover; 1px-ruled ad row; primary button full width. |
+| Primary button | Solid ink, white text, radius 12. Hover `#000`. Disabled: 30% opacity. |
+| Secondary / ghost | White, 1px ink outline, radius 12. Hover fills `subtle`. |
+| Power | 168px circle (140 on a phone), ink fill, 12px `accent-soft` ring. Connected is an ink outline on paper. Error is weight 700 on `fail-soft`. |
+| Location | Pill with a round country-code chip. |
+| Tabs | Pills, radius 999. Current item `accent-soft` and ink. Phone keeps the bottom nav; current item is ink. |
+| Switch | 44×26 pill. Checked track ink, knob paper. Off track `line`. |
+| Stats / KPIs | Radius 16 cards. Session, down, and up in a row; Today spans the row. |
+| Server list | Radius 24 card, hairline rows, pill search. |
+| Settings | Rows inside a radius 24 card. |
+| Meter / load bar | Pill track `line`; fill ink. |
+| Status dots | Filled ink when on. Hollow ring when off or unsafe. The label text carries the state. |
+| Toast | Fixed bottom-center, ink background, paper text, radius 12. |
+| Ad gate | Canvas takeover. Ad row is a radius 16 card. Primary button full width. |
 
 ## 5. Layout
 
