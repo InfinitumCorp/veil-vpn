@@ -9,7 +9,10 @@ final class TunnelController {
     static let tunnelBundle = "com.infinitum.veilvpn.tunnel"
 
     func connectWireGuard(_ config: WireGuardConfig, server: String, region: String, token: String?, controlURL: URL, settings: VeilSettings, device: DeviceIdentity) async throws {
-        try await stopIKEv2()
+        try await stopIKEv2(wait: true)
+        // startVPNTunnel on a tunnel that is still up (server switch, import) keeps the old one running
+        // with its old configuration, so take it down first.
+        await stopTunnel(wait: true)
         let manager = try await tunnelManager()
         let proto = NETunnelProviderProtocol()
         proto.providerBundleIdentifier = Self.tunnelBundle
@@ -43,7 +46,7 @@ final class TunnelController {
     }
 
     func connectIKEv2(_ login: IKEv2Login, settings: VeilSettings) async throws {
-        try await stopTunnel()
+        await stopTunnel(wait: true)
         guard let password = KeychainStore.passwordReference(login.password, account: "ikev2") else {
             throw VeilAPIError("vpn_permission_denied")
         }
@@ -189,7 +192,8 @@ final class TunnelController {
         }
     }
 
-    private func stopTunnel() async {
+    /// [wait]: before a start, wait for the tunnel to be fully down (Disconnect does not wait).
+    private func stopTunnel(wait: Bool = false) async {
         let managers = (try? await tunnelManagers()) ?? []
         for manager in managers {
             // On-demand first, or the system starts the tunnel again as soon as it stops.
@@ -197,18 +201,34 @@ final class TunnelController {
                 manager.isOnDemandEnabled = false
                 try? await save(manager)
             }
-            if Self.isActive(manager.connection.status) { manager.connection.stopVPNTunnel() }
+            if Self.isActive(manager.connection.status) {
+                manager.connection.stopVPNTunnel()
+                if wait { await Self.waitDown(manager.connection) }
+            }
         }
     }
 
-    private func stopIKEv2() async throws {
+    private func stopIKEv2(wait: Bool = false) async throws {
         let manager = NEVPNManager.shared()
         _ = try? await load(manager)
         if manager.isOnDemandEnabled {
             manager.isOnDemandEnabled = false
             try? await save(manager)
         }
-        if Self.isActive(manager.connection.status) { manager.connection.stopVPNTunnel() }
+        if Self.isActive(manager.connection.status) {
+            manager.connection.stopVPNTunnel()
+            if wait { await Self.waitDown(manager.connection) }
+        }
+    }
+
+    /// Waits (up to 5 s) for a stopped connection to finish disconnecting, so a following start is
+    /// not sent to a tunnel that is still going down.
+    private static func waitDown(_ connection: NEVPNConnection) async {
+        var tries = 0
+        while isActive(connection.status) && tries < 50 {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            tries += 1
+        }
     }
 
     private func save(_ manager: NEVPNManager) async throws {
