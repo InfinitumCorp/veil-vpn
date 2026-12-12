@@ -215,3 +215,17 @@ test('a ban follows the device and the Cumulus ID into new sessions', async () =
   await call('/admin/fraud/release', { method: 'POST', admin: true, body: { sid: sid(first) } });
   assert.equal((await beat(await session('mallory'), 'mallory-tablet-00001')).credited, true);
 });
+
+test('a banned device or Cumulus ID cannot count ad views through a new session', async () => {
+  const view = async (token, device) => {
+    const ad = (await call('/v1/ads')).body.id;
+    return (await call('/v1/ads/event', { method: 'POST', token, device, body: { ad, kind: 'view' } })).body;
+  };
+  const first = await session('trudy');
+  assert.equal((await view(first, 'trudy-phone-0000001')).counted, true);
+  await call('/admin/fraud/ban', { method: 'POST', admin: true, body: { sid: sid(first) } });
+  assert.equal((await view(await session('trudy'), 'trudy-laptop-000001')).reason, 'under_review');
+  assert.equal((await view(await session(), 'trudy-phone-0000001')).reason, 'under_review');
+  // Someone else, never banned, still counts.
+  assert.equal((await view(await session('victor'), 'victor-phone-000001')).counted, true);
+});
