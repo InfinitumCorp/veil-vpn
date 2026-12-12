@@ -452,7 +452,10 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       const n = nodeById(String(body.server || ''));
       await freshHealth();
       if (!health.get(n.id).up && !DEV) fail(503, 'server_offline');
-      const mode = MODES.includes(body.mode) ? body.mode : 'proxy';
+      // No mode means the browser proxy. A mode we do not know (a typo, an old build, a number)
+      // is refused: quietly handing out a proxy instead would leave a "VPN" app tunnelling nothing.
+      if (body.mode != null && !MODES.includes(body.mode)) fail(400, 'bad_mode');
+      const mode = body.mode ?? 'proxy';
       // VLESS and Shadowsocks have one credential per node, so they cannot follow a single user into Tor.
       const tor = body.tor === true && !PROXY_MODES.includes(mode);
       if (tor && !n.tor) fail(400, 'tor_unavailable');
@@ -577,7 +580,9 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
 
     'POST /v1/wallet': async (db, req, body) => {
       const s = await auth(db, req);
-      const w = body.address == null ? null : String(body.address);
+      // Only a string: String(['<address>']) would otherwise pass the check below.
+      if (body.address != null && typeof body.address !== 'string') fail(400, 'bad_solana_address');
+      const w = body.address ?? null;
       if (w !== null && !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(w)) fail(400, 'bad_solana_address');
       const tag = w === null ? null : atrest.walletTag(w);
       const wb = await fraud.walletBlock(db, s, tag); if (wb) fail(409, wb);

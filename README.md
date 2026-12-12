@@ -334,6 +334,9 @@ daily, deleted after 3 days. The app tells members why rewards are paused.
 1. The extension gets an anonymous session from the control server (no email, no IP stored).
 2. **Connect** asks the control server for a 15-minute signed token for one node, sets the
    browser's proxy to that node, and answers the node's login challenge with the token.
+   `POST /v1/connect` without a `mode` means this browser proxy; a `mode` the server does not
+   know (a typo, a number) is 400 `bad_mode`, never a silent fall-back to the proxy. A wallet
+   `address` that is not a string (for example an array) is 400 `bad_solana_address`.
 3. The extension sends one check request through the tunnel (`veil-check.invalid`) and only
    shows **Protected** when the node itself answers. This repeats every minute.
 4. **Kill switch:** if the node fails, the proxy stays in place so pages fail instead of
