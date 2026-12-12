@@ -111,6 +111,23 @@ test('a hook call with an empty or null body is refused, not a crash', async () 
   assert.equal((await health()).node, 'agent-test');
 });
 
+test('a late down for a reauthenticated IKEv2 / OpenVPN tunnel does not unbind the one still up', async () => {
+  const bind = (b) => fetch('http://127.0.0.1:19602/bind', { method: 'POST', body: JSON.stringify(b) }).then((r) => r.status);
+  const user = 'v0123456789abcde', other = 'vfedcba987654321';
+  for (const u of [user, other]) await call('/accounts', { user: u, pass: 'p'.repeat(24), exp: Date.now() + 60_000 });
+  const start = (await health()).logins;
+  // Make-before-break: the new SA comes up, then the old one goes down, both on 10.67.0.20.
+  assert.equal(await bind({ user, ip: '10.67.0.20', up: true }), 204);
+  assert.equal(await bind({ user, ip: '10.67.0.20', up: true }), 204);
+  assert.equal(await bind({ user, ip: '10.67.0.20', up: false }), 204);
+  assert.equal((await health()).logins, start + 1, 'the new tunnel is still bound');
+  // A down from a login that no longer holds the address leaves its new owner alone.
+  assert.equal(await bind({ user: other, ip: '10.67.0.20', up: false }), 204);
+  assert.equal((await health()).logins, start + 1);
+  assert.equal(await bind({ user, ip: '10.67.0.20', up: false }), 204);
+  assert.equal((await health()).logins, start, 'the last down unbinds it');
+});
+
 test('blocklist: punycode and underscore names load; addresses do not', async () => {
   const { loadBlocklist, isBlocked } = await import('../node/blocker.js');
   const file = path.join(mkdtempSync(path.join(tmpdir(), 'veil-list-')), 'list.txt');

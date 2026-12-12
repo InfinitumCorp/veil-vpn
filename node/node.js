@@ -348,6 +348,11 @@ const PASS_RE = /^[A-Za-z0-9_-]{24}$/;
 const TUN_RE = /^10\.(66|67|68|69|70)\.\d{1,3}\.\d{1,3}$/;
 const accounts = new Map();   // user -> { pass, live, manual, tor, block }
 const bound = new Map();      // tunnel IP -> user (IKEv2 / OpenVPN clients that are up now)
+// How many up events each bound address has had without a down. strongSwan reauthenticates make-
+// before-break (the new SA's up comes before the old one's down) and OpenVPN can report a reconnect
+// before the old instance's disconnect, both on the same address: the late down must not unbind
+// the tunnel that is still up, or a Tor user's traffic would leave the node directly.
+const boundUps = new Map();   // tunnel IP -> count
 const validAcct = (a, now = Date.now()) => !!a && Math.max(a.live, a.manual) > now;
 // The accounts file: either one inf512-v1 XTS+HMAC envelope (base64) holding the JSON, or —
 // written before a master key was configured — legacy plaintext JSON. Both read back fine.
@@ -429,8 +434,15 @@ const hookHandler = async (req, res) => {
     const ip = String(b.ip || '').replace(/\/\d+$/, '');
     if (!TUN_RE.test(ip) || ip.startsWith('10.66.') || ip.startsWith('10.70.')) { res.writeHead(400); return res.end(); }
     const user = String(b.user || '');
-    if (b.up === true && USER_RE.test(user) && validAcct(accounts.get(user))) { bound.set(ip, user); applyTunnel(ip, accounts.get(user)); }
-    else { bound.delete(ip); applyTunnel(ip, null); }
+    if (b.up === true && USER_RE.test(user) && validAcct(accounts.get(user))) {
+      boundUps.set(ip, bound.get(ip) === user ? (boundUps.get(ip) || 0) + 1 : 1);
+      bound.set(ip, user); applyTunnel(ip, accounts.get(user));
+    } else if (b.up === true || !user || !bound.has(ip) || bound.get(ip) === user) {
+      // A down for another login is stale (the address has moved on): it leaves the new owner alone.
+      const left = b.up === true ? 0 : (boundUps.get(ip) || 1) - 1;
+      if (left > 0) boundUps.set(ip, left);
+      else { bound.delete(ip); boundUps.delete(ip); applyTunnel(ip, null); }
+    }
     res.writeHead(204); return res.end();
   }
   res.writeHead(404); res.end();
