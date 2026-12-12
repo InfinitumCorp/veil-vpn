@@ -235,6 +235,13 @@ test('ad views are deduplicated and add estimated revenue', async () => {
   assert.ok(ad.body.id);
   assert.equal((await j('/v1/ads/event', { method: 'POST', token, body: { ad: ad.body.id, kind: 'view' } })).body.counted, true);
   assert.equal((await j('/v1/ads/event', { method: 'POST', token, body: { ad: ad.body.id, kind: 'view' } })).body.counted, false);
+  // Junk input is refused instead of being counted as a paid view.
+  const bad = async (body) => (await j('/v1/ads/event', { method: 'POST', token, body })).body.error;
+  assert.equal(await bad({ ad: ad.body.id, kind: 'clik' }), 'bad_kind');
+  assert.equal(await bad({ ad: ad.body.id, kind: 1 }), 'bad_kind');
+  assert.equal(await bad({ kind: 'view' }), 'bad_ad');
+  assert.equal(await bad({ ad: { id: ad.body.id }, kind: 'view' }), 'bad_ad');
+  assert.equal(await bad({ ad: 'no-such-ad', kind: 'view' }), 'unknown_ad');
   const p = await j('/v1/pool');
   assert.ok(Math.abs(p.body.revenueUsd - 0.002) < 1e-9);
   assert.equal(p.body.members, 1);
