@@ -622,8 +622,12 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     'POST /v1/ads/event': async (db, req, body) => {
       const s = await auth(db, req);
       if (isPremium(s)) fail(409, 'premium_no_ads');
+      // A typo or junk kind used to be counted as a paid view; only 'view' (default) and 'click' count.
+      if (typeof body.ad !== 'string' || !body.ad || body.ad.length > 128) fail(400, 'bad_ad');
+      const kind = body.kind === undefined || body.kind === null ? 'view' : body.kind;
+      if (kind !== 'view' && kind !== 'click') fail(400, 'bad_kind');
       const a = ADS.find((x) => x.id === body.ad) || fail(404, 'unknown_ad');
-      return countAd(db, s, a, body.kind === 'click' ? 'click' : 'view');
+      return countAd(db, s, a, kind);
     },
 
     'GET /v1/pool': async (db, req) => {
