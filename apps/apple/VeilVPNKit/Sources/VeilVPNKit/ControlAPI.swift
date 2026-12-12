@@ -452,7 +452,10 @@ public actor ControlClient {
     private let transport: HTTPTransport
     private let device: DeviceIdentity
     private var token: String?
-    private var refreshed = false
+    // The session being opened, shared by every call that needs one meanwhile. An actor gives up
+    // its lock at each await, so without this, calls made together (start-up, a poll next to a
+    // screen's load) each opened their own session and the last one to finish won.
+    private var opening: Task<String, Error>?
 
     public init(baseURL: URL, transport: HTTPTransport, device: DeviceIdentity, token: String? = nil) {
         self.baseURL = baseURL
@@ -511,25 +514,39 @@ public actor ControlClient {
     }
 
     private func call(method: String, path: String, body: [String: Any]?, auth: Bool) async throws -> Data {
-        if auth, token == nil { try await openSession() }
+        if auth, token == nil { try await session(replacing: nil) }
+        let used = token
         let response = try await send(method: method, path: path, body: body, auth: auth)
-        if response.status == 401, auth, !refreshed {
-            refreshed = true
-            defer { refreshed = false }
-            token = nil
-            try await openSession()
+        if response.status == 401, auth {
+            // Once per call. A 401 for a token another call has already replaced just retries with
+            // the new one; it does not open yet another session (that made the other call's 401).
+            try await session(replacing: used)
             let retry = try await send(method: method, path: path, body: body, auth: true)
             return try decode(retry)
         }
         return try decode(response)
     }
 
-    private func openSession() async throws {
+    /// Makes sure there is a session token other than `stale`, opening at most one session at a time.
+    private func session(replacing stale: String?) async throws {
+        if let token, token != stale { return }
+        let task: Task<String, Error>
+        if let opening {
+            task = opening
+        } else {
+            task = Task { try await self.openSession() }
+            opening = task
+        }
+        defer { if opening == task { opening = nil } }
+        token = try await task.value
+    }
+
+    private func openSession() async throws -> String {
         let response = try await send(method: "POST", path: "/v1/session", body: nil, auth: false)
         let data = try decode(response)
         let obj = try JSONObj.object(data)
         guard let token = JSONObj.string(obj, "token"), !token.isEmpty else { throw VeilAPIError("session") }
-        self.token = token
+        return token
     }
 
     private func send(method: String, path: String, body: [String: Any]?, auth: Bool) async throws -> HTTPResponse {

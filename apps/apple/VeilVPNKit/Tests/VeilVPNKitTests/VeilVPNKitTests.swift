@@ -260,6 +260,31 @@ final class ControlAndCumulusTests: XCTestCase {
         XCTAssertEqual(token, "new.token")
     }
 
+    func testCallsMadeTogetherShareOneSession() async throws {
+        let transport = SlowSessionTransport()
+        let client = ControlClient(
+            baseURL: URL(string: "https://api.infinitumveilvpn.app")!,
+            transport: transport,
+            device: DeviceIdentity(id: "device-id-1234567890", platform: "ios", integrity: "")
+        )
+        async let a = client.me()
+        async let b = client.pool()
+        async let c = client.blocked()
+        _ = try await (a, b, c)
+        XCTAssertEqual(transport.sessions, 1)
+        let token = await client.currentToken()
+        XCTAssertEqual(token, "s1.token")
+
+        // Two 401s for the same stale token renew it once, and both calls succeed.
+        transport.reject = "s1.token"
+        async let d = client.me()
+        async let e = client.blocked()
+        _ = try await (d, e)
+        XCTAssertEqual(transport.sessions, 2)
+        let renewed = await client.currentToken()
+        XCTAssertEqual(renewed, "s2.token")
+    }
+
     func testAPIErrorsAndAccount() async throws {
         let transport = ScriptedTransport { request in
             if request.url.path.hasSuffix("/v1/session") {
@@ -329,4 +354,27 @@ private final class ScriptedTransport: HTTPTransport, @unchecked Sendable {
     var handler: (HTTPRequest) -> HTTPResponse
     init(_ handler: @escaping (HTTPRequest) -> HTTPResponse) { self.handler = handler }
     func send(_ request: HTTPRequest) async throws -> HTTPResponse { handler(request) }
+}
+
+/// Opening a session takes a moment, so calls started together overlap with it.
+private final class SlowSessionTransport: HTTPTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    private var rejected: String?
+    var sessions: Int { lock.withLock { count } }
+    var reject: String? {
+        get { lock.withLock { rejected } }
+        set { lock.withLock { rejected = newValue } }
+    }
+    func send(_ request: HTTPRequest) async throws -> HTTPResponse {
+        if request.url.path.hasSuffix("/v1/session") {
+            let n = lock.withLock { count += 1; return count }
+            try await Task.sleep(nanoseconds: 50_000_000)
+            return HTTPResponse(status: 200, body: Data("{\"token\":\"s\(n).token\"}".utf8))
+        }
+        if let reject, request.headers["authorization"] == "Bearer \(reject)" {
+            return HTTPResponse(status: 401, body: Data("{\"error\":\"unauthorized\"}".utf8))
+        }
+        return HTTPResponse(status: 200, body: Data("{\"blocked\":0,\"connected\":false}".utf8))
+    }
 }
