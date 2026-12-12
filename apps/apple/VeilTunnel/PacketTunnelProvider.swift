@@ -16,6 +16,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var runtimeTimer: DispatchSourceTimer?
     private var renewTimer: DispatchSourceTimer?
     private var heartbeatTimer: DispatchSourceTimer?
+    /// On `queue`. A retry of a failed lease renewal is already scheduled.
+    private var renewRetryPending = false
 
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
         let adapter = WireGuardAdapter(with: self) { [weak self] level, _ in
@@ -45,9 +47,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
-        runtimeTimer?.cancel()
-        renewTimer?.cancel()
-        heartbeatTimer?.cancel()
+        // On `queue`, so wake() and a pending renewal retry see the tunnel as stopped.
+        queue.sync {
+            runtimeTimer?.cancel()
+            renewTimer?.cancel()
+            heartbeatTimer?.cancel()
+            runtimeTimer = nil
+            renewTimer = nil
+            heartbeatTimer = nil
+        }
         machine.disconnect()
         guard let adapter = liveAdapter else {
             completionHandler()
@@ -135,8 +143,25 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 )
                 self?.queue.async { self?.applyRenewal(parsed, address: remote.address, server: server, region: result.server.region, tor: result.tor) }
             } catch {
-                self?.queue.async { self?.machine.fail("network_unreachable", reconnect: true) }
+                self?.queue.async {
+                    self?.machine.fail("network_unreachable", reconnect: true)
+                    self?.retryRenewalSoon()
+                }
             }
+        }
+    }
+
+    /// On `queue`. The lease lasts 15 minutes and is renewed every 10, so after a failed renewal the
+    /// next timer would come after the node has already dropped the peer. Try again in a minute
+    /// instead (as the Android app does), until a renewal gets through or the tunnel stops.
+    private func retryRenewalSoon() {
+        guard renewTimer != nil, !renewRetryPending else { return }
+        renewRetryPending = true
+        queue.asyncAfter(deadline: .now() + 60) { [weak self] in
+            guard let self else { return }
+            self.renewRetryPending = false
+            guard self.renewTimer != nil else { return }
+            self.renewLease()
         }
     }
 
@@ -149,6 +174,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         guard let adapter = liveAdapter, let tunnel = try? Self.tunnelConfiguration(parsed) else {
             machine.fail("start", reconnect: true)
+            retryRenewalSoon()
             return
         }
         adapter.update(tunnelConfiguration: tunnel) { [weak self] error in
@@ -156,6 +182,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             self.queue.async {
                 if error != nil {
                     self.machine.fail("start", reconnect: true)
+                    self.retryRenewalSoon()
                     return
                 }
                 self.config.address = address
