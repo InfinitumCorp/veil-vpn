@@ -513,8 +513,14 @@ const agentHandler = async (req, res) => {
       const [iface, tool] = peerIface(body.ip);
       await run(['set', iface, 'peer', body.publicKey, 'allowed-ips', `${body.ip}/32`], tool);
       await nft(body.tor === true ? 'add' : 'delete', body.ip);
-      // WireGuard moves an allowed address to the newest key, so older keys on it are dead.
-      for (const [key, p] of peers) if (p.ip === body.ip && key !== body.publicKey) peers.delete(key);
+      // WireGuard moves an allowed address to the newest key, so older keys on it are dead. Take them
+      // off the interface too: once out of `peers` nothing would ever expire them, and each would
+      // stay on wg0 / awg0 (still able to handshake) until the next reboot.
+      for (const [key, p] of peers) {
+        if (p.ip !== body.ip || key === body.publicKey) continue;
+        peers.delete(key);
+        await run(['set', iface, 'peer', key, 'remove'], tool).catch((e) => console.error(`peer replace: ${e.message}`));
+      }
       const peer = { ip: body.ip, exp: Number.isFinite(body.exp) ? body.exp : 0, block: body.block !== false, geo: body.geo === true };
       peers.set(body.publicKey, peer);
       applyPeer(peer);

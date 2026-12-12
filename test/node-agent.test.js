@@ -62,8 +62,13 @@ test('a peer is removed once its lease and the grace period are over', async () 
 test('an address handed to a new key replaces the old one', async () => {
   const before = (await health()).peers;
   await call('/peers', { publicKey: key('E'), ip: '10.66.0.9', exp: Date.now() + 60_000 });
-  await call('/peers', { publicKey: key('F'), ip: '10.66.0.9', exp: Date.now() + 60_000 });
+  const lines = [], log = console.log;
+  console.log = (...a) => { lines.push(a.join(' ')); };
+  try { await call('/peers', { publicKey: key('F'), ip: '10.66.0.9', exp: Date.now() + 60_000 }); }
+  finally { console.log = log; }
   assert.equal((await health()).peers, before + 1);
+  // The old key is taken off the interface, not just forgotten (nothing would ever expire it).
+  assert.ok(lines.includes(`[dry-run] wg set wg0 peer ${key('E')} remove`), lines.join('\n'));
 });
 
 const auth = () => `Basic ${Buffer.from(`veil:${sign({ sid: 's1', node: 'agent-test', exp: Date.now() + 60_000 }, SECRET)}`).toString('base64')}`;
