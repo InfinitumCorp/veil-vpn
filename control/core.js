@@ -585,6 +585,8 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     // Moves accrued payouts to the settlement queue. On-chain settlement is a separate job.
     'POST /v1/claim': async (db, req) => {
       const s = await auth(db, req);
+      // Banning one session voids only its own rows: the person's other sessions must not cash out.
+      if (await fraud.banned(db, s)) fail(409, 'under_review');
       if (!s.wallet) fail(400, 'no_wallet');
       const [scope, key] = mine(s);
       // The settlement queue only groups by wallet; each payout row carries an envelope the
@@ -669,7 +671,7 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       // Group by the keyed wallet tag (stable across claims; rows queued before tags existed hold
       // the plain address). One row per group is opened to recover the address.
       const groups = await db.all(`SELECT COALESCE(wallet_tag, wallet) AS tag, ROUND(SUM(base_veil + pool_veil), 6) AS veil, COUNT(*) AS epochs
-        FROM payouts WHERE status = 'queued' GROUP BY COALESCE(wallet_tag, wallet)`);
+        FROM payouts WHERE status = 'queued' AND ${fraud.notBanned} GROUP BY COALESCE(wallet_tag, wallet)`);
       const queue = [];
       for (const g of groups) {
         // The envelope and the id it is bound to must come from the same row.

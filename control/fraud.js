@@ -50,14 +50,20 @@ export function createFraud({ secret, maxMinutes, env }) {
     if (cfg.blockEmulators && (integrity.includes('emulator') || integrity.includes('rooted'))) await addFlag(db, s.id, 'untrusted_device');
   }
 
+  // A ban follows the device and the Cumulus ID; otherwise signing in again would start clean.
+  // `s` is { id, device_hash, account }.
+  const banned = async (db, s) => !!(await db.get(`SELECT 1 AS x FROM sessions WHERE (id = ? OR device_hash = ? OR account = ?) AND flags LIKE '%banned%' LIMIT 1`,
+    s.id, s.device_hash ?? null, s.account ?? null));
+  // The same rule as SQL, for queries over `payouts`: true for rows no banned identity has a part in.
+  const notBanned = `NOT EXISTS (SELECT 1 FROM sessions o JOIN sessions b ON b.id = o.id OR b.device_hash = o.device_hash OR b.account = o.account
+      WHERE o.id = payouts.sid AND b.flags LIKE '%banned%')`;
+
   // Why this session may not earn right now, or null. Checked before each rewarded minute.
   async function earnBlock(db, req, s, today) {
     const cur = await db.get('SELECT device_hash, wallet_tag, flags, account FROM sessions WHERE id = ?', s.id);
     if (flagsOf(cur).some((f) => FLAG_BLOCKS.has(f))) return 'under_review';
     if (!cur.device_hash) return 'device_unverified';
-    // A ban follows the device and the Cumulus ID; otherwise signing in again would start clean.
-    const banned = await db.get(`SELECT 1 AS x FROM sessions WHERE (device_hash = ? OR account = ?) AND flags LIKE '%banned%' LIMIT 1`, cur.device_hash, cur.account);
-    if (banned) return 'under_review';
+    if (await banned(db, { ...cur, id: s.id })) return 'under_review';
     // One earning session per device per day (a new session on the same device is a duplicate account).
     const dup = await db.get(`SELECT 1 AS x FROM usage u JOIN sessions s ON s.id = u.sid
       WHERE s.device_hash = ? AND u.day = ? AND u.sid != ? AND u.minutes > 0 LIMIT 1`, cur.device_hash, today, s.id);
@@ -141,5 +147,5 @@ export function createFraud({ secret, maxMinutes, env }) {
   }
   const purge = (db) => db.run('DELETE FROM net_day WHERE day < ?', day(Date.now() - 3 * 86_400_000));
 
-  return { cfg, observe, earnBlock, credited, adBlock, walletBlock, epochRows, review, release, ban, purge, addFlag, flagsOf };
+  return { cfg, observe, banned, notBanned, earnBlock, credited, adBlock, walletBlock, epochRows, review, release, ban, purge, addFlag, flagsOf };
 }
