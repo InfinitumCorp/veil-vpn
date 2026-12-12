@@ -199,6 +199,16 @@ test('one ad ticket counts one view, however often it is sent', async (ctx) => {
   assert.equal(again[0], 200);
   assert.ok(again[1].pass);
   assert.equal(views(), 1);
+  // Wrapping the same ticket in an array or object (String() would unwrap it) is refused,
+  // so it cannot slip past the replay check as a "new" ticket and count another paid view.
+  ctx.mock.timers.tick(5 * 60_000);
+  control.sweep();
+  for (const wrapped of [[ticket], { toString: () => ticket }, 42, '']) {
+    const r = await finish(wrapped);
+    assert.equal(r[0], 400);
+    assert.equal(r[1].error, 'bad_ticket');
+  }
+  assert.equal(views(), 1);
 });
 
 test('banning a session also voids what it had already claimed but not been paid', async () => {

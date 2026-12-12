@@ -348,7 +348,9 @@ daily, deleted after 3 days. The app tells members why rewards are paused.
 6. **Ads:** one contextual ad inside the app, picked by server region only. Views and
    clicks are de-duplicated and add estimated revenue (`CPM_USD`, `CPC_USD`). `POST /v1/ads/event`
    takes `{ "ad": "<id>", "kind": "view" | "click" }` (no kind means view); any other kind is
-   400 `bad_kind`, a missing or non-string ad id is 400 `bad_ad`. Replace the
+   400 `bad_kind`, a missing or non-string ad id is 400 `bad_ad`. The start-up ad's ticket
+   (`POST /v1/pass/finish`) must be the plain string from `/v1/pass/start`; anything else is
+   400 `bad_ticket`, and one ticket counts one view however often it is sent. Replace the
    estimate with your ad network's real numbers via `POST /admin/revenue`. The **Ad revenue** tab
    (`GET /v1/revenue`) shows today's network revenue and pool, the revenue your own ad views and
    clicks generated (counts only, no ad or site detail), your estimated share, and your payout
