@@ -415,13 +415,16 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     'POST /v1/pass/finish': async (db, req, body) => {
       const s = await auth(db, req); limit(`pf:${s.id}`, 60, 3_600_000);
       const now = Date.now();
-      const t = verify(String(body.ticket || ''), TOKEN_SECRET, now);
+      // The same string is checked and remembered: a ticket sent as ["<ticket>"] passes String()
+      // but is a new Map key each time, so it must not reach usedTickets in that form.
+      const ticket = typeof body.ticket === 'string' ? body.ticket : '';
+      const t = verify(ticket, TOKEN_SECRET, now);
       if (!t || t.typ !== 'adticket' || t.sid !== hash(s.id).slice(0, 16)) fail(400, 'bad_ticket');
       if (now - t.t < PASS_AD_MS - 1000) fail(425, 'ad_not_finished');
       const a = ADS.find((x) => x.id === t.ad);
       // Sending a ticket again (a retry after a lost answer) still gets a pass, but counts no second view.
-      if (a && !usedTickets.has(body.ticket)) {
-        usedTickets.set(body.ticket, t.exp);
+      if (a && !usedTickets.has(ticket)) {
+        usedTickets.set(ticket, t.exp);
         await countAd(db, s, a, 'view').catch(() => {});
       }
       const exp = now + PASS_MS;
