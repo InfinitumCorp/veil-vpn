@@ -280,6 +280,10 @@ test('epoch close pays the community pool by minutes, then claim queues it', asy
   assert.equal((await j('/v1/claim', { method: 'POST', token })).body.error, 'no_wallet');
   assert.equal((await j('/v1/wallet', { method: 'POST', token, body: { address: '0xnotsolana' } })).status, 400);
   const wallet = '7Np41oeYqPefeNQEHSv1UDhYrehxin3NStELsSKCT4K2';
+  for (const address of [[wallet], 12345678901234567890123456789012, { a: wallet }]) {
+    const bad = await j('/v1/wallet', { method: 'POST', token, body: { address } });
+    assert.equal(bad.status, 400); assert.equal(bad.body.error, 'bad_solana_address');
+  }
   assert.equal((await j('/v1/wallet', { method: 'POST', token, body: { address: wallet } })).body.wallet, wallet);
   const cl = await j('/v1/claim', { method: 'POST', token });
   assert.equal(cl.body.queued, 1);

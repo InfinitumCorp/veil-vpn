@@ -118,6 +118,18 @@ test('a node that refuses the peer does not leave its address reserved', async (
   assert.equal(db.prepare('SELECT COUNT(*) AS c FROM conns WHERE sid = ?').get(sid(t)).c, 0);
 });
 
+test('connect refuses an unknown mode instead of quietly handing out a proxy', async () => {
+  const t = await session();
+  for (const mode of ['wireguad', 7, { m: 'proxy' }, ['proxy'], '']) {
+    const r = await call('/v1/connect', { method: 'POST', token: t, body: { server: 'a', mode } });
+    assert.equal(r.status, 400, JSON.stringify(mode)); assert.equal(r.body.error, 'bad_mode');
+  }
+  assert.equal(db.prepare('SELECT COUNT(*) AS c FROM conns WHERE sid = ?').get(sid(t)).c, 0);
+  // No mode at all is still the browser proxy (what older extension builds send).
+  const ok = await call('/v1/connect', { method: 'POST', token: t, body: { server: 'a' } });
+  assert.equal(ok.status, 200); assert.equal(ok.body.mode, 'proxy');
+});
+
 const wgKey = (tag) => `${tag.padEnd(43, 'q')}=`;
 const wgConnect = (token, publicKey, extra = {}) => call('/v1/connect', { method: 'POST', token, body: { server: 'w', mode: 'wireguard', publicKey, ...extra } });
 const keysOf = (token) => db.prepare('SELECT pubkey FROM wg_peers WHERE sid = ?').all(sid(token)).map((r) => r.pubkey).sort();
