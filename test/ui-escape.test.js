@@ -8,13 +8,15 @@ import path from 'node:path';
 const files = ['veil-vpn/app.js', 'android/app/src/main/assets/www/app.js'];
 const read = (f) => readFileSync(path.join(import.meta.dirname, '..', f), 'utf8');
 
-test('server names and ad text are escaped before they go into HTML', () => {
+test('server names, ad text and history rows are escaped before they go into HTML', () => {
   for (const f of files) {
     const src = read(f);
     const html = src.split('\n').filter((l) => l.includes('innerHTML')).join('\n');
     for (const field of ['s.id', 's.city', 's.country', 's.load', 'a.mark', 'a.title', 'a.body']) {
       assert.equal(html.includes(`\${${field}}`), false, `${f}: ${field} goes into HTML unescaped`);
     }
+    // The ad revenue history table is built on the line after its innerHTML.
+    for (const field of ['h.minutes', 'h.day.slice(5)']) assert.equal(src.includes(`>\${${field}}<`), false, `${f}: ${field} goes into HTML unescaped`);
     const def = /^const esc = (.+);$/m.exec(src);
     assert.ok(def, f);
     // Defined before the first function that renders server text.

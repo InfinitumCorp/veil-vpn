@@ -491,7 +491,7 @@ async function renderRevenue() {
   $('#r-share').textContent = fmt(m.shareVeil, 2);
   $('#r-share-sub').textContent = `$VEIL · ${pct(m.weight)}`;
   $('#history').innerHTML = r.history.length
-    ? r.history.map((h) => `<tr><th scope="row" class="mono">${h.day.slice(5)}</th><td class="mono">${usd(h.revenueUsd)}</td><td class="mono">${usd(h.poolUsd)}</td><td class="mono">${h.minutes}</td><td class="mono">${h.minutes ? fmt(h.myVeil, 2) : '—'}</td></tr>`).join('')
+    ? r.history.map((h) => `<tr><th scope="row" class="mono">${esc(String(h.day).slice(5))}</th><td class="mono">${usd(h.revenueUsd)}</td><td class="mono">${usd(h.poolUsd)}</td><td class="mono">${esc(h.minutes)}</td><td class="mono">${h.minutes ? fmt(h.myVeil, 2) : '—'}</td></tr>`).join('')
     : '<tr class="empty"><td colspan="5">None yet</td></tr>';
   const t = tierOf(p.members);
   const parts = [t[2], t[3], t[4], t[5], t[6]];
