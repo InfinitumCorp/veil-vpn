@@ -28,6 +28,9 @@ async function anonSession() {
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.token) throw new Error(j.error || `http_${r.status}`);
+    // A Cumulus ID sign-in can finish while this request is out (slow networks): keep that session.
+    const now = await get('local', 'session');
+    if (now) return now;
     await set('local', 'session', j.token);
     return j.token;
   })().finally(() => { anonPending = null; });
