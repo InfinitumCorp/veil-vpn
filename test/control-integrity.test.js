@@ -215,3 +215,36 @@ test('a ban follows the device and the Cumulus ID into new sessions', async () =
   await call('/admin/fraud/release', { method: 'POST', admin: true, body: { sid: sid(first) } });
   assert.equal((await beat(await session('mallory'), 'mallory-tablet-00001')).credited, true);
 });
+
+test('a ban stops the same person cashing out from another device', async () => {
+  const WALLET = '6'.repeat(40);
+  const phone = await session('mallory'), laptop = await session('mallory');
+  await call('/v1/wallet', { method: 'POST', token: phone, body: { address: WALLET } });
+  accrue(laptop, '2026-03-01', 3);
+  const queued = async () => (await call('/admin/settlement-queue', { admin: true })).body.queue.some((r) => r.wallet === WALLET);
+  assert.equal((await call('/v1/claim', { method: 'POST', token: laptop })).body.queued, 1);
+  assert.equal(await queued(), true);
+
+  await call('/admin/fraud/ban', { method: 'POST', admin: true, body: { sid: sid(phone) } });
+  assert.equal(await queued(), false, 'rows claimed by the other device are held back');
+  accrue(laptop, '2026-03-02', 4);
+  for (const t of [phone, laptop, await session('mallory')]) {
+    const r = await call('/v1/claim', { method: 'POST', token: t });
+    assert.deepEqual([r.status, r.body.error], [409, 'under_review']);
+  }
+
+  await call('/admin/fraud/release', { method: 'POST', admin: true, body: { sid: sid(phone) } });
+  assert.equal(await queued(), true, 'releasing the ban returns the held rows');
+  assert.equal((await call('/v1/claim', { method: 'POST', token: laptop })).body.queued, 1);
+});
+
+test('a ban follows the device to a new anonymous session', async () => {
+  const device = 'device-banned-anonymous-01';
+  const first = await session();
+  await call('/v1/me', { token: first, device });
+  await call('/admin/fraud/ban', { method: 'POST', admin: true, body: { sid: sid(first) } });
+  const next = await session();
+  await call('/v1/wallet', { method: 'POST', token: next, device, body: { address: '4'.repeat(40) } });
+  accrue(next, '2026-03-01', 2);
+  assert.equal((await call('/v1/claim', { method: 'POST', token: next, device })).body.error, 'under_review');
+});
