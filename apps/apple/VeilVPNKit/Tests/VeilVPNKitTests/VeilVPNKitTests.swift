@@ -260,6 +260,17 @@ final class ControlAndCumulusTests: XCTestCase {
         XCTAssertEqual(token, "new.token")
     }
 
+    func testOutOfRangeNumbersDoNotCrash() throws {
+        let data = Data("{\"today\":{\"minutes\":1e300,\"veil\":\"nan\",\"maxMinutes\":\"inf\"},\"pending\":-1e300,\"claimable\":\"1e400\",\"lifetime\":2}".utf8)
+        let account = try VeilDecoder.account(from: data)
+        XCTAssertEqual(account.todayMinutes, Int(JSONObj.limit))
+        XCTAssertEqual(account.todayVeil, 0)
+        XCTAssertEqual(account.pending, -JSONObj.limit)
+        XCTAssertEqual(account.claimable, 0)
+        XCTAssertEqual(account.lifetime, 2)
+        XCTAssertFalse(VeilFormat.fixed(account.pending, digits: 2).isEmpty)
+    }
+
     func testCallsMadeTogetherShareOneSession() async throws {
         let transport = SlowSessionTransport()
         let client = ControlClient(

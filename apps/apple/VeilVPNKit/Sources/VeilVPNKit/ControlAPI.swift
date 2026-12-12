@@ -175,14 +175,22 @@ enum JSONObj {
         obj[key] as? String
     }
 
+    /// Largest magnitude a number from the server keeps. Int(_:), and VeilFormat's digit math,
+    /// trap on NaN, infinity or anything past Int.max, so "1e400", "nan" or 1e300 in any field
+    /// would otherwise crash the app.
+    static let limit = 1e15
+
     static func double(_ obj: [String: Any], _ key: String) -> Double {
+        let value: Double
         switch obj[key] {
-        case let number as NSNumber: return number.doubleValue
-        case let number as Int: return Double(number)
-        case let number as Double: return number
-        case let text as String: return Double(text) ?? 0
-        default: return 0
+        case let number as NSNumber: value = number.doubleValue
+        case let number as Int: value = Double(number)
+        case let number as Double: value = number
+        case let text as String: value = Double(text) ?? 0
+        default: value = 0
         }
+        guard value.isFinite else { return 0 }
+        return min(limit, max(-limit, value))
     }
 
     static func int(_ obj: [String: Any], _ key: String) -> Int { Int(double(obj, key).rounded()) }
