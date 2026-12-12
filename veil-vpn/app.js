@@ -196,6 +196,9 @@ const fmt = (n, d = 1) => Number(n || 0).toLocaleString('en-US', { minimumFracti
 const fmtInt = (n) => Math.round(n).toLocaleString('en-US');
 const usd = (n) => { n = Number(n || 0); const d = n > 0 && n < 1 ? 3 : n < 100 ? 2 : 0; return '$' + n.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }); };
 const hms = (s) => [s / 3600, (s % 3600) / 60, s % 60].map((v) => String(Math.floor(v)).padStart(2, '0')).join(':');
+// Text from the control server (server names, ads, set-ups) goes into HTML escaped: in the Android app
+// this page can reach the VPN bridge, so a bad or tampered reply must never become markup or script.
+const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 // Two-letter country code from a flag emoji (regional indicator pair), shown instead of the emoji.
 const cc = (flag = '') => [...flag].map((c) => c.codePointAt(0) - 0x1f1e6).filter((n) => n >= 0 && n < 26).map((n) => String.fromCharCode(65 + n)).join('');
 const plural = (n, w) => `${fmtInt(n)} ${w}${Math.round(n) === 1 ? '' : 's'}`;
@@ -354,7 +357,7 @@ function renderServers(q = '') {
   q = q.trim().toLowerCase();
   const list = servers.filter((s) => !q || `${s.city} ${s.country}`.toLowerCase().includes(q));
   $('#srv-count').textContent = String(servers.length);
-  $('#srv-list').innerHTML = list.length ? list.map((s) => `<li><button type="button" data-id="${s.id}" aria-pressed="${s.id === selected}" ${s.online === false ? 'disabled' : ''}><span class="cc mono">${cc(s.flag)}</span><span>${s.city}<small>${s.country}${s.tor ? ' · Tor' : ''}${s.online === false ? ' · offline' : ''}</small></span><span class="load" title="Load ${s.load}%"><i style="width:${s.load}%"></i></span><span class="ping mono">${s.load}%</span></button></li>`).join('')
+  $('#srv-list').innerHTML = list.length ? list.map((s) => `<li><button type="button" data-id="${esc(s.id)}" aria-pressed="${s.id === selected}" ${s.online === false ? 'disabled' : ''}><span class="cc mono">${cc(s.flag)}</span><span>${esc(s.city)}<small>${esc(s.country)}${s.tor ? ' · Tor' : ''}${s.online === false ? ' · offline' : ''}</small></span><span class="load" title="Load ${esc(s.load)}%"><i style="width:${esc(s.load)}%"></i></span><span class="ping mono">${esc(s.load)}%</span></button></li>`).join('')
     : `<li class="fine" style="padding:16px 0">${servers.length ? 'No match.' : 'Loading locations…'}</li>`;
 }
 $('#srv-search').addEventListener('input', (e) => renderServers(e.target.value));
@@ -380,13 +383,13 @@ async function loadAd() {
   if ($('#premium-row')) $('#premium-row').hidden = !a.premium;
   if (a.premium) { currentAd = null; return; }
   currentAd = a;
-  $('#ad-body').innerHTML = `<span class="ad-logo">${a.mark}</span><p><strong>${a.title}</strong>${a.body}</p>`;
+  $('#ad-body').innerHTML = `<span class="ad-logo">${esc(a.mark)}</span><p><strong>${esc(a.title)}</strong>${esc(a.body)}</p>`;
   if (conn.state === 'on' && document.visibilityState === 'visible') api.adEvent(a.id, 'view').catch(() => {});
 }
 $('#ad-body').addEventListener('click', () => {
   if (!currentAd) return;
   if (conn.state === 'on') api.adEvent(currentAd.id, 'click').then(() => { if (!$('#view-revenue').hidden) renderRevenue(); }).catch(() => {});
-  if (currentAd.url) window.open(currentAd.url, '_blank', 'noopener');
+  if (/^https?:\/\//i.test(currentAd.url || '')) window.open(currentAd.url, '_blank', 'noopener');
 });
 setInterval(loadAd, 30_000);
 
@@ -596,7 +599,6 @@ async function wgKeys() {
   const pkcs8 = new Uint8Array(await crypto.subtle.exportKey('pkcs8', kp.privateKey));
   return { publicKey: b64(pub), privateKey: b64(pkcs8.slice(-32)) };
 }
-const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const fileName = (sv, ext) => `veil-${String(sv?.city || 'vpn').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.${ext}`;
 function download(name, text) {
   const a = document.createElement('a');
