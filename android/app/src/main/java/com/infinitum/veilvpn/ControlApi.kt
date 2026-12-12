@@ -48,19 +48,30 @@ class ControlApi(context: Context) {
     private fun session(): String? = prefs.getString("session", null)
 
     /** Anyone may use VEIL VPN without signing in: with no session yet, this gets an anonymous one. */
-    @Synchronized
     private fun anonSession(): String {
-        session()?.let { return it }
-        val (code, j) = raw("POST", "/v1/session", JSONObject(), null)
-        if (code != 200 || !j.has("token")) throw ApiError(j.optString("error", "session_$code"))
-        val token = j.getString("token")
-        prefs.edit().putString("session", token).apply()
-        return token
+        synchronized(LOCK) {
+            session()?.let { return it }
+            val (code, j) = raw("POST", "/v1/session", JSONObject(), null)
+            if (code != 200 || !j.has("token")) throw ApiError(j.optString("error", "session_$code"))
+            val token = j.getString("token")
+            prefs.edit().putString("session", token).apply()
+            return token
+        }
+    }
+
+    /**
+     * Forgets the session the server just refused, unless another call has already replaced it
+     * (a sign-in, or a fresh anonymous session after its own 401): that one is still good.
+     */
+    private fun dropSession(refused: String?) {
+        synchronized(LOCK) {
+            if (session() != refused) return
+            prefs.edit().remove("session").remove("cid_profile").remove("pass").remove("pass_exp").apply()
+        }
     }
 
     /** Gives a Cumulus ID access token to the control server once; it returns this device's session. */
-    @Synchronized
-    fun signIn(cidToken: String) {
+    fun signIn(cidToken: String): Unit = synchronized(LOCK) {
         val (code, j) = raw("POST", "/v1/session", JSONObject().put("cid_token", cidToken), null)
         if (code != 200) throw ApiError(j.optString("error", "session_$code"))
         prefs.edit().putString("session", j.getString("token")).remove("pass").remove("pass_exp").apply()
@@ -79,7 +90,7 @@ class ControlApi(context: Context) {
         val (code, j) = raw(method, path, body, token)
         // The server no longer accepts this session: drop it and carry on with a fresh anonymous one.
         if (code == 401) {
-            prefs.edit().remove("session").remove("cid_profile").remove("pass").remove("pass_exp").apply()
+            dropSession(token)
             if (!retried) return call(method, path, body, true)
             throw ApiError("sign_in_required")
         }
@@ -88,4 +99,9 @@ class ControlApi(context: Context) {
         if (code !in 200..299) throw ApiError(j.optString("error", "http_$code"))
         return j
     }
+
+    // Bridge, VeilService, Vpn and CidSignIn each make their own ControlApi, so the session is
+    // guarded app-wide: @Synchronized on one instance let two of them open two anonymous sessions,
+    // and let a stale call's 401 wipe the session (and Cumulus ID sign-in) another had just saved.
+    private companion object { val LOCK = Any() }
 }
