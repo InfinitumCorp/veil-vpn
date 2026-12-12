@@ -259,6 +259,16 @@ test('epoch close pays the community pool by minutes, then claim queues it', asy
   assert.ok(Math.abs(rows[0].pool_veil - 1250) < 1e-6); // $12.50 at the $0.01 reference price, 1.0x boost
   assert.ok(Math.abs(rows[0].base_veil - 3) < 1e-9);    // 30 min x 0.1
   assert.equal((await j('/admin/epoch/close', { method: 'POST', admin: true, body: { day: y } })).status, 409);
+  // Revenue for a paid-out epoch is frozen; bad amounts and impossible days are refused.
+  assert.equal((await j('/admin/revenue', { method: 'POST', admin: true, body: { day: y, usd: 500 } })).status, 409);
+  assert.equal(db.prepare('SELECT reported_usd FROM revenue WHERE day = ?').get(y).reported_usd, 100);
+  const today = new Date().toISOString().slice(0, 10);
+  for (const usd of ['1e999', -1, '', 'abc', null, 10_000_001]) {
+    assert.equal((await j('/admin/revenue', { method: 'POST', admin: true, body: { day: today, usd } })).status, 400, String(usd));
+  }
+  assert.equal((await j('/admin/revenue', { method: 'POST', admin: true, body: { day: '2026-02-30', usd: 1 } })).status, 400);
+  assert.equal((await j('/admin/epoch/close', { method: 'POST', admin: true, body: { day: '2026-13-01' } })).status, 400);
+  assert.equal((await j('/v1/pool?day=2026-02-30')).status, 400);
 
   assert.equal((await j('/v1/claim', { method: 'POST', token })).body.error, 'no_wallet');
   assert.equal((await j('/v1/wallet', { method: 'POST', token, body: { address: '0xnotsolana' } })).status, 400);

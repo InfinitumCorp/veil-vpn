@@ -17,8 +17,13 @@ export const TIERS = [
 
 export const tierOf = (members) => TIERS.reduce((t, x) => (members >= x[1] ? x : t), TIERS[0]);
 
+// Non-finite or negative amounts count as 0, so bad input can never produce NaN, Infinity or
+// negative payouts.
+const amount = (x) => (Number.isFinite(x) && x > 0 ? x : 0);
+
 export function split(members, revenueUsd) {
-  const t = tierOf(members);
+  revenueUsd = amount(revenueUsd);
+  const t = tierOf(amount(members));
   const [name, , community, network, ecosystem, liquidity, team, boost] = t;
   const part = (p) => (revenueUsd * p) / 100;
   return {
@@ -30,8 +35,9 @@ export function split(members, revenueUsd) {
 
 // Share of the community pool for one member, by rewarded minutes.
 export function memberShare({ poolUsd, myMinutes, totalMinutes, boost, price = REF_PRICE }) {
-  if (!totalMinutes || !myMinutes) return { usd: 0, veil: 0, weight: 0 };
-  const weight = myMinutes / totalMinutes;
-  const usd = poolUsd * weight;
-  return { usd, veil: (usd / price) * boost, weight };
+  myMinutes = amount(myMinutes); totalMinutes = amount(totalMinutes);
+  if (!totalMinutes || !myMinutes || !amount(price)) return { usd: 0, veil: 0, weight: 0 };
+  const weight = Math.min(1, myMinutes / totalMinutes); // never more than the whole pool
+  const usd = amount(poolUsd) * weight;
+  return { usd, veil: (usd / price) * amount(boost), weight };
 }

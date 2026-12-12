@@ -31,6 +31,12 @@ const fail = (code, msg) => { throw new HttpError(code, msg); };
 export const day = (t = Date.now()) => new Date(t).toISOString().slice(0, 10);
 const hash = (s) => createHash('sha256').update(s).digest('hex');
 const num = (v) => Number(v ?? 0);
+// A real calendar day as YYYY-MM-DD (rejects 2026-13-45, 2026-02-30 and the like).
+export const isDay = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)
+  && !Number.isNaN(Date.parse(`${d}T00:00:00Z`)) && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
+// Upper bound for one day's reported ad revenue. Far above any real day; it only stops typos
+// and absurd values (1e999 parses to Infinity) from turning into payout amounts.
+export const MAX_DAY_REVENUE_USD = 10_000_000;
 // Compares secrets in constant time, so response timing says nothing about how much matched.
 const sameSecret = (a, b) => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
 
@@ -616,7 +622,7 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
 
     'GET /v1/pool': async (db, req) => {
       const d = req.query.get('day') || day();
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) fail(400, 'bad_day');
+      if (!isDay(d)) fail(400, 'bad_day');
       const closed = await db.get('SELECT 1 AS x FROM epochs WHERE day = ?', d);
       return { ...(await poolStats(db, d)), closed: !!closed, refPrice: REF_PRICE };
     },
@@ -644,16 +650,20 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     // Replace the impression estimate with the ad network's reported revenue for a day.
     'POST /admin/revenue': async (db, req, body) => {
       admin(req);
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(body.day || '') || !(Number(body.usd) >= 0)) fail(400, 'bad_input');
+      const usd = typeof body.usd === 'number' || (typeof body.usd === 'string' && body.usd.trim() !== '') ? Number(body.usd) : NaN;
+      if (!isDay(body.day) || !Number.isFinite(usd) || usd < 0 || usd > MAX_DAY_REVENUE_USD) fail(400, 'bad_input');
+      // A closed epoch has already been paid out from the old figure; changing it now would make
+      // /v1/pool disagree with the payouts and epochs rows.
+      if (await db.get('SELECT 1 AS x FROM epochs WHERE day = ?', body.day)) fail(409, 'epoch_already_closed');
       await db.run(`INSERT INTO revenue (day, estimated_usd, reported_usd) VALUES (?, 0, ?)
-        ON CONFLICT (day) DO UPDATE SET reported_usd = excluded.reported_usd`, body.day, Number(body.usd));
+        ON CONFLICT (day) DO UPDATE SET reported_usd = excluded.reported_usd`, body.day, usd);
       return poolStats(db, body.day);
     },
 
     'POST /admin/epoch/close': (db, req, body) => {
       admin(req);
       const d = body.day || day(Date.now() - 86_400_000);
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) fail(400, 'bad_day');
+      if (!isDay(d)) fail(400, 'bad_day');
       return closeEpoch(db, d);
     },
 
