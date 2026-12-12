@@ -378,6 +378,19 @@ test('fraud: epoch caps minutes per device and holds flagged sessions for review
   assert.equal(row(copied).status, 'accrued');
   assert.equal((await j('/admin/fraud/ban', { method: 'POST', admin: true, body: { sid: twin } })).body.voided, 1);
   assert.equal(row(twin).status, 'void');
+
+  // Bad or unknown ids are refused instead of answering 200 with nothing changed.
+  for (const route of ['/admin/fraud/release', '/admin/fraud/ban']) {
+    assert.equal((await j(route, { method: 'POST', body: { sid: copied } })).status, 401);
+    for (const bad of [undefined, '', '   ', 42, { id: copied }, [copied], 'x'.repeat(129)]) {
+      const r = await j(route, { method: 'POST', admin: true, body: { sid: bad } });
+      assert.equal(r.status, 400, `${route} ${JSON.stringify(bad)}`); assert.equal(r.body.error, 'bad_sid');
+    }
+    const r = await j(route, { method: 'POST', admin: true, body: { sid: 'no-such-session' } });
+    assert.equal(r.status, 404); assert.equal(r.body.error, 'unknown_session');
+  }
+  assert.equal(row(copied).status, 'accrued');
+  assert.equal(row(twin).status, 'void');
 });
 
 test('fraud: the database holds no IP addresses or raw device IDs', () => {

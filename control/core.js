@@ -190,6 +190,12 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
   const mine = (s) => (s.account ? ['sid IN (SELECT id FROM sessions WHERE account = ?)', s.account] : ['sid = ?', s.id]);
 
   const admin = (req) => { if (!sameSecret(req.header('authorization') || '', `Bearer ${ADMIN_KEY}`)) fail(401, 'unauthorized'); };
+  // A session id for fraud release/ban: a non-empty string of sane length naming an existing session.
+  async function reviewSid(db, sid) {
+    if (typeof sid !== 'string' || !sid.trim() || sid.length > 128) fail(400, 'bad_sid');
+    if (!(await db.get('SELECT 1 AS x FROM sessions WHERE id = ?', sid))) fail(404, 'unknown_session');
+    return sid;
+  }
 
   // ---------- domain ----------
   // WireGuard peers get 10.66.0.0/16 (wg0); AmneziaWG peers 10.70.0.0/16 (awg0). 10.67-10.69 are IKEv2 / OpenVPN.
@@ -673,8 +679,11 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       const flagged = (await fraud.review(db)).map((r) => ({ ...r, created: String(r.created), heldVeil: num(r.heldVeil) }));
       return { flagged, rules: fraud.cfg };
     },
-    'POST /admin/fraud/release': async (db, req, body) => { admin(req); return { released: await fraud.release(db, String(body.sid || '')) }; },
-    'POST /admin/fraud/ban': async (db, req, body) => { admin(req); return { voided: await fraud.ban(db, String(body.sid || '')) }; },
+    // The id must name a real session: a typo, an empty body or a non-string (which String()
+    // would turn into "[object Object]") used to answer 200 with 0 rows, so a ban that never
+    // happened looked like one that found nothing to void.
+    'POST /admin/fraud/release': async (db, req, body) => { admin(req); return { released: await fraud.release(db, await reviewSid(db, body.sid)) }; },
+    'POST /admin/fraud/ban': async (db, req, body) => { admin(req); return { voided: await fraud.ban(db, await reviewSid(db, body.sid)) }; },
 
     'GET /admin/settlement-queue': async (db, req) => {
       admin(req);
