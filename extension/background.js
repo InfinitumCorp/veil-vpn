@@ -43,8 +43,10 @@ async function api(path, { method = 'GET', body } = {}, retried = false) {
     body: body ? JSON.stringify(body) : undefined,
   });
   // The server no longer accepts this session: drop it and carry on with a fresh anonymous one.
+  // Unless it was already replaced while this call was out (a Cumulus ID sign-in that just
+  // finished, or another call's fresh session): that one is good, so retry with it.
   if (r.status === 401) {
-    await forgetSignIn();
+    if ((await get('local', 'session')) === token) await forgetSignIn();
     if (!retried) return api(path, { method, body }, true);
     throw new Error('sign_in_required');
   }
