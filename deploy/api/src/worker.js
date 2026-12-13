@@ -13,7 +13,7 @@
 // Client IPs (cf-connecting-ip) are used only in memory for rate limits and the daily-keyed
 // network hash; nothing here writes an IP address anywhere.
 import postgres from 'postgres';
-import { createControl, parseBody, CORS } from '../../../control/core.js';
+import { createControl, parseBody, readBodyText, CORS } from '../../../control/core.js';
 import ads from '../../../control/ads.json' with { type: 'json' };
 import bundledNodes from '../nodes.json' with { type: 'json' };
 import { postgresAdapter, PG_TYPES } from './pg.js';
@@ -78,7 +78,7 @@ export function makeWorker(openDb = openPostgres, { fetchFn = fetch } = {}) {
         return conn.db[k];
       } });
       try {
-        const [code, body] = await c.handle(db, req, async () => parseBody(await request.text()));
+        const [code, body] = await c.handle(db, req, async () => parseBody(await readBodyText(request)));
         // An upstream_error names no cause; add ours so a misconfigured server is diagnosable
         // from the response alone (tail/logs need account access the runner may not have).
         if (code === 502 && body?.error === 'upstream_error' && (dbError || body.detail || process.env.DEBUG_ERRORS === '1')) {

@@ -406,6 +406,7 @@ data in the shared Supabase project "Infinitum Corp" (schema `veil_vpn`, migrati
 - **Migrations:** apply every file in `supabase/migrations/` that the database does not have yet (deploying
   does not). Without `20261210_veil_conn_modes.sql` Postgres refuses every connection that is not `proxy` or
   `wireguard`; without `20261211_veil_peer_leases.sql` the key limit and lease clean-up are off.
+- **Request bodies** are capped at 16 KB: the Worker stops reading there and answers 413 `body_too_large`.
 - **Memory-only state** (node health, rate limits, ad-event dedupe) is per Worker isolate. The fraud caps that
   pay out money are enforced in the database, so this only loosens the short dedupe window.
 - **Tests:** `cd deploy/api && npm install && npm test` runs the Worker against real Postgres (PGlite) with the
