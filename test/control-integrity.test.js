@@ -527,3 +527,24 @@ test('a banned person cannot add ad revenue from another device or a new session
   await call('/admin/fraud/release', { method: 'POST', admin: true, body: { sid: sid(first) } });
   assert.deepEqual(await view(otherDevice), { counted: true }, 'releasing the ban lets the ads count again');
 });
+
+test('heartbeats from many sessions at the same moment cannot pass FRAUD_NET_MAX', async () => {
+  const tokens = [];
+  for (let i = 0; i < 12; i++) tokens.push(await session());
+  for (const t of tokens) db.prepare('INSERT INTO conns (sid, node, mode, exp) VALUES (?, ?, ?, ?)').run(sid(t), 'a', 'proxy', Date.now() + 600_000);
+  const beat = async (t) => (await control.handle(slowDb, { method: 'POST', path: '/v1/heartbeat', query: new URLSearchParams(), ip: '192.0.2.77',
+    header: (k) => ({ authorization: `Bearer ${t}`, 'x-veil-device': `farm-${sid(t)}` })[k] }, async () => ({ active: true })))[1];
+  const minutes = () => tokens.map((t) => db.prepare('SELECT COALESCE(SUM(minutes), 0) AS m FROM usage WHERE sid = ?').get(sid(t)).m);
+  const earning = () => minutes().filter((m) => m > 0).length;
+
+  const all = await Promise.all(tokens.map(beat));
+  const credited = all.filter((b) => b.credited).length;
+  assert.ok(credited <= 8, `${credited} sessions earned on one network`);
+  assert.equal(earning(), credited, 'a refused minute is not kept');
+  for (const b of all) if (!b.credited) assert.equal(b.reason, 'network_limit');
+
+  // A minute later, one at a time: the free places can still be taken, and no more than that.
+  db.prepare('UPDATE usage SET last_beat = 0').run();
+  for (const t of tokens) await beat(t);
+  assert.equal(earning(), 8);
+});

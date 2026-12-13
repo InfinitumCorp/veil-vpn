@@ -564,15 +564,20 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       const t = await today(db, s.id); const now = Date.now();
       let credited = false, reason = null;
       if (body.active === true && now - t.last_beat >= 55_000 && t.minutes < MAX_MIN) {
-        reason = await fraud.earnBlock(db, req, s, day());
+        const d = day();
+        reason = await fraud.earnBlock(db, req, s, d);
         if (!reason) {
           // The 55 s and daily limits are repeated inside the write: parallel heartbeats all
           // read the same row above, and only one of them may add the minute.
           const w = await db.run(`INSERT INTO usage (sid, day, minutes, last_beat) VALUES (?, ?, 1, ?)
             ON CONFLICT (sid, day) DO UPDATE SET minutes = usage.minutes + 1, last_beat = excluded.last_beat
-            WHERE usage.last_beat <= ? AND usage.minutes < ?`, s.id, day(), now, now - 55_000, MAX_MIN);
+            WHERE usage.last_beat <= ? AND usage.minutes < ?`, s.id, d, now, now - 55_000, MAX_MIN);
           credited = w.changes > 0;
-          if (credited) await fraud.credited(db, req, s, day());
+          // The network limit was passed by others between the check and here: take the minute back.
+          if (credited && !(await fraud.claimNetwork(db, req, s, d))) {
+            await db.run('UPDATE usage SET minutes = minutes - 1 WHERE sid = ? AND day = ?', s.id, d);
+            credited = false; reason = 'network_limit';
+          }
         }
         if (reason) hold.set(s.id, reason); else hold.delete(s.id);
       }

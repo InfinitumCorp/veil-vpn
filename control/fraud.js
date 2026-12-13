@@ -89,8 +89,19 @@ export function createFraud({ secret, maxMinutes, env }) {
     }
     return null;
   }
-  const credited = (db, req, s, today) =>
-    db.run('INSERT INTO net_day (day, net, sid) VALUES (?, ?, ?) ON CONFLICT DO NOTHING', today, netTag(req, today), s.id);
+  // Takes one of the netMax places on this network for a session that was just credited; false if none
+  // is left. Heartbeats sent at the same moment can all pass the count in earnBlock, so it is counted
+  // again after the place is written. Call it only for the heartbeat that won the minute, so that one
+  // request at a time decides about a session.
+  async function claimNetwork(db, req, s, today) {
+    const net = netTag(req, today);
+    const w = await db.run('INSERT INTO net_day (day, net, sid) VALUES (?, ?, ?) ON CONFLICT DO NOTHING', today, net, s.id);
+    if (!(Number(w.changes) > 0)) return true; // already one of them
+    const count = (await db.get('SELECT COUNT(*) AS c FROM net_day WHERE day = ? AND net = ?', today, net)).c;
+    if (Number(count) <= cfg.netMax) return true;
+    await db.run('DELETE FROM net_day WHERE day = ? AND net = ? AND sid = ?', today, net, s.id);
+    return false;
+  }
 
   // Ad events count only from sessions in good standing, capped per day; a click needs a view first.
   async function adBlock(db, s, kind, today) {
@@ -148,5 +159,5 @@ export function createFraud({ secret, maxMinutes, env }) {
   }
   const purge = (db) => db.run('DELETE FROM net_day WHERE day < ?', day(Date.now() - 3 * 86_400_000));
 
-  return { cfg, observe, banned, notBanned, earnBlock, credited, adBlock, walletBlock, epochRows, review, release, ban, purge, addFlag, flagsOf };
+  return { cfg, observe, banned, notBanned, earnBlock, claimNetwork, adBlock, walletBlock, epochRows, review, release, ban, purge, addFlag, flagsOf };
 }
