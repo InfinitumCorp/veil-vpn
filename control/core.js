@@ -325,6 +325,9 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     // Minutes after the per-device and per-wallet caps; flagged sessions are paid into 'held'.
     const rows = (await fraud.epochRows(db, d)).filter((r) => r.minutes > 0);
     const total = rows.reduce((a, r) => a + r.minutes, 0);
+    // Two closes of one day can both pass the check above (Postgres/D1 run requests side by side).
+    // The primary keys on epochs and payouts let only one write; the other rolls back and is
+    // answered like any repeat close instead of as a server error.
     await db.tx(async (t) => {
       for (const r of rows) {
         const m = memberShare({ poolUsd: p.poolUsd, myMinutes: r.minutes, totalMinutes: total, boost: p.boost, price: REF_PRICE });
@@ -333,6 +336,9 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       }
       await t.run(`INSERT INTO epochs (day, members, minutes, revenue_usd, tier, community_pct, pool_usd, boost, price, closed_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, d, p.members, p.minutes, p.revenueUsd, p.tier, p.percent.community, p.poolUsd, p.boost, REF_PRICE, new Date().toISOString());
+    }).catch((e) => {
+      if (/unique|duplicate key/i.test(e?.message || '') || e?.code === '23505') fail(409, 'epoch_already_closed');
+      throw e;
     });
     return { ...p, paidMembers: rows.length, heldMembers: rows.filter((r) => r.held).length, cappedMinutes: p.minutes - total };
   }
