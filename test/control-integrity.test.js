@@ -270,3 +270,42 @@ test('a ban follows the device to a new anonymous session', async () => {
   accrue(next, '2026-03-01', 2);
   assert.equal((await call('/v1/claim', { method: 'POST', token: next, device })).body.error, 'under_review');
 });
+
+test('closing the same day twice at the same moment pays it once and answers 409, not an error', async () => {
+  const d = '2025-03-14';
+  const t = await session();
+  db.prepare('INSERT INTO usage (sid, day, minutes, last_beat) VALUES (?, ?, 30, 0)').run(sid(t), d);
+  const r = await Promise.all([1, 2, 3].map(() => call('/admin/epoch/close', { method: 'POST', admin: true, body: { day: d } })));
+  assert.deepEqual(r.map((x) => x.status).sort(), [200, 409, 409]);
+  for (const x of r.filter((y) => y.status === 409)) assert.equal(x.body.error, 'epoch_already_closed');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM epochs WHERE day = ?').get(d).n, 1);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM payouts WHERE day = ? AND sid = ?').get(d, sid(t)).n, 1);
+});
+
+test('on a database where both closes pass the check before either writes, the loser still gets 409', async () => {
+  // Postgres/D1 behind the Worker run requests side by side: both see "not closed yet", and the
+  // epochs primary key decides. That must read as epoch_already_closed, not upstream_error.
+  const d = '2025-03-15';
+  const t = await session();
+  db.prepare('INSERT INTO usage (sid, day, minutes, last_beat) VALUES (?, ?, 30, 0)').run(sid(t), d);
+  let waiting = 0, open; const gate = new Promise((r) => { open = r; });
+  let lock = Promise.resolve();
+  const a = {
+    get: async (s, ...v) => {
+      if (/FROM epochs WHERE day/.test(s)) { if (++waiting === 2) open(); await gate; }
+      return db.prepare(s).get(...v);
+    },
+    all: async (s, ...v) => db.prepare(s).all(...v),
+    run: async (s, ...v) => ({ changes: Number(db.prepare(s).run(...v).changes) }),
+    tx: (fn) => (lock = lock.catch(() => {}).then(async () => {
+      db.exec('BEGIN');
+      try { const r = await fn(a); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; }
+    })),
+  };
+  const r = await Promise.allSettled([control.closeEpoch(a, d), control.closeEpoch(a, d)]);
+  assert.deepEqual(r.map((x) => x.status).sort(), ['fulfilled', 'rejected']);
+  const err = r.find((x) => x.status === 'rejected').reason;
+  assert.equal(err.code, 409);
+  assert.equal(err.message, 'epoch_already_closed');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM payouts WHERE day = ? AND sid = ?').get(d, sid(t)).n, 1);
+});
