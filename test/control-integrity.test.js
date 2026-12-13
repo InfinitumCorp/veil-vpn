@@ -548,3 +548,22 @@ test('heartbeats from many sessions at the same moment cannot pass FRAUD_NET_MAX
   for (const t of tokens) await beat(t);
   assert.equal(earning(), 8);
 });
+
+test('connects sent at the same moment cannot pass the WireGuard key limit of a session', async () => {
+  const t = await session();
+  const connect = (publicKey) => ({ server: 'w', mode: 'wireguard', publicKey, manual: true });
+  const newKey = () => randomBytes(32).toString('base64');
+  const held = () => db.prepare('SELECT COUNT(*) AS c FROM wg_peers WHERE sid = ?').get(sid(t)).c;
+  const keys = Array.from({ length: 14 }, newKey);
+  const all = (await Promise.all(keys.map((k) => inParallel(1, '/v1/connect', t, connect(k))))).flat();
+
+  assert.ok(held() <= 10, `${held()} keys held by one session`);
+  for (const [i, [status, body]] of all.entries()) {
+    if (status === 200) continue;
+    assert.deepEqual([status, body.error], [429, 'peer_limit']);
+    assert.equal(told.has(keys[i]), false, 'a refused key never reaches the server');
+  }
+  // One at a time the limit keeps working as before: a new key replaces the one ending soonest.
+  for (let i = 0; i < 12; i++) assert.equal((await call('/v1/connect', { method: 'POST', token: t, body: connect(newKey()) })).status, 200);
+  assert.equal(held(), 10);
+});

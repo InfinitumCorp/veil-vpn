@@ -521,6 +521,14 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
         const keep = old && old.node === n.id && String(old.ip).startsWith(`${net}.`) ? String(old.ip) : null;
         if (!old || old.sid !== s.id) await trimPeers(db, s.id, pub);
         const ip = await reserveWgIp(db, { pubkey: pub, sid: s.id, node: n.id, exp, manual: manual ? 1 : 0 }, net, keep);
+        // Connects sent at the same moment can all make room before any of them has stored its key. Count
+        // again now that ours is stored, and take it back before the node hears of it if the limit is passed.
+        if ((!old || old.sid !== s.id) && (await hasLeases(db))
+          && num((await db.get('SELECT COUNT(*) AS c FROM wg_peers WHERE sid = ?', s.id)).c) > MAX_PEERS) {
+          if (old) await savePeer(db, { ...old, ip: String(old.ip) }).catch(() => {});
+          else await db.run('DELETE FROM wg_peers WHERE pubkey = ?', pub);
+          fail(429, 'peer_limit');
+        }
         // The same key moving between wg0 and awg0 on one node: drop it from the other interface first.
         if (old && old.node === n.id && String(old.ip) !== ip) await agent(n, 'POST', '/peers/remove', { publicKey: pub, ip: String(old.ip) }).catch(() => {});
         try {

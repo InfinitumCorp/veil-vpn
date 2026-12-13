@@ -403,6 +403,7 @@ data in the shared Supabase project "Infinitum Corp" (schema `veil_vpn`, migrati
 - **Cron:** hourly purge of network tags older than 3 days, and of VPN leases that ended over a day ago.
 - **VPN keys:** one session holds at most `MAX_PEERS_PER_SESSION` (10) WireGuard keys; a new one replaces the
   one whose lease ends soonest. Disconnecting removes this device's key, not the 7-day set-ups made for others.
+  New keys sent at the same moment cannot pass the limit: the extra ones get 429 `peer_limit`, and a retry works.
 - **Migrations:** apply every file in `supabase/migrations/` that the database does not have yet (deploying
   does not). Without `20261210_veil_conn_modes.sql` Postgres refuses every connection that is not `proxy` or
   `wireguard`; without `20261211_veil_peer_leases.sql` the key limit and lease clean-up are off.
