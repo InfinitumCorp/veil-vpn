@@ -427,13 +427,16 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     'POST /v1/pass/finish': async (db, req, body) => {
       const s = await auth(db, req); limit(`pf:${s.id}`, 60, 3_600_000);
       const now = Date.now();
-      const t = verify(String(body.ticket || ''), TOKEN_SECRET, now);
+      // Only a plain string: the replay check below keys on the exact value, so an array or object
+      // wrapping a good ticket (which String() would unwrap) must not pass as a new ticket each time.
+      const ticket = typeof body.ticket === 'string' && body.ticket.length <= 4096 ? body.ticket : null;
+      const t = ticket && verify(ticket, TOKEN_SECRET, now);
       if (!t || t.typ !== 'adticket' || t.sid !== hash(s.id).slice(0, 16)) fail(400, 'bad_ticket');
       if (now - t.t < PASS_AD_MS - 1000) fail(425, 'ad_not_finished');
       const a = ADS.find((x) => x.id === t.ad);
       // Sending a ticket again (a retry after a lost answer) still gets a pass, but counts no second view.
-      if (a && !usedTickets.has(body.ticket)) {
-        usedTickets.set(body.ticket, t.exp);
+      if (a && !usedTickets.has(ticket)) {
+        usedTickets.set(ticket, t.exp);
         await countAd(db, s, a, 'view').catch(() => {});
       }
       const exp = now + PASS_MS;
