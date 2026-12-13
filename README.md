@@ -317,7 +317,7 @@ All rules are in `control/fraud.js` and can be tuned with environment variables.
 |---|---|---|
 | Device | Every client sends a random install ID (Android: derived from the app's ANDROID_ID). The server stores a keyed hash and binds it to the session. The same token used from another device flags the session. | |
 | Duplicate accounts | Only one session per device earns per day. | |
-| Network | At most N sessions earn per network per day (same /24 or /48). | `FRAUD_NET_MAX` (8) |
+| Network | At most N sessions earn per network per day (same /24 or /48), also when their heartbeats arrive at the same moment. | `FRAUD_NET_MAX` (8) |
 | Wallet | One wallet can be linked to at most N sessions; sessions sharing a wallet share one daily limit. The limit is counted again after the write, so links sent at the same moment cannot pass it (a refused one keeps its previous wallet; retry). | `FRAUD_WALLET_MAX` (3) |
 | Integrity | Emulators and rooted phones do not earn (on in production). For stronger checks, add Google Play Integrity. | `FRAUD_BLOCK_EMULATORS` |
 | Ads | A click counts only after a view; per-session daily limits, enforced in the database write so events sent at the same moment cannot pass them. A ban also stops ad events from the person's other devices and new sessions. | `FRAUD_AD_VIEWS` (60), `FRAUD_AD_CLICKS` (10) |
@@ -406,6 +406,7 @@ data in the shared Supabase project "Infinitum Corp" (schema `veil_vpn`, migrati
 - **Migrations:** apply every file in `supabase/migrations/` that the database does not have yet (deploying
   does not). Without `20261210_veil_conn_modes.sql` Postgres refuses every connection that is not `proxy` or
   `wireguard`; without `20261211_veil_peer_leases.sql` the key limit and lease clean-up are off.
+- **Request bodies** are capped at 16 KB: the Worker stops reading there and answers 413 `body_too_large`.
 - **Memory-only state** (node health, rate limits, ad-event dedupe) is per Worker isolate. The fraud caps that
   pay out money are enforced in the database, so this only loosens the short dedupe window.
 - **Tests:** `cd deploy/api && npm install && npm test` runs the Worker against real Postgres (PGlite) with the

@@ -564,15 +564,20 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       const t = await today(db, s.id); const now = Date.now();
       let credited = false, reason = null;
       if (body.active === true && now - t.last_beat >= 55_000 && t.minutes < MAX_MIN) {
-        reason = await fraud.earnBlock(db, req, s, day());
+        const d = day();
+        reason = await fraud.earnBlock(db, req, s, d);
         if (!reason) {
           // The 55 s and daily limits are repeated inside the write: parallel heartbeats all
           // read the same row above, and only one of them may add the minute.
           const w = await db.run(`INSERT INTO usage (sid, day, minutes, last_beat) VALUES (?, ?, 1, ?)
             ON CONFLICT (sid, day) DO UPDATE SET minutes = usage.minutes + 1, last_beat = excluded.last_beat
-            WHERE usage.last_beat <= ? AND usage.minutes < ?`, s.id, day(), now, now - 55_000, MAX_MIN);
+            WHERE usage.last_beat <= ? AND usage.minutes < ?`, s.id, d, now, now - 55_000, MAX_MIN);
           credited = w.changes > 0;
-          if (credited) await fraud.credited(db, req, s, day());
+          // The network limit was passed by others between the check and here: take the minute back.
+          if (credited && !(await fraud.claimNetwork(db, req, s, d))) {
+            await db.run('UPDATE usage SET minutes = minutes - 1 WHERE sid = ? AND day = ?', s.id, d);
+            credited = false; reason = 'network_limit';
+          }
         }
         if (reason) hold.set(s.id, reason); else hold.delete(s.id);
       }
@@ -781,9 +786,28 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
   return { handle, closeEpoch, pollHealth, sweep, purgeLeases, fraud, health, atrest };
 }
 
+export const MAX_BODY_BYTES = 16_384;
+
+// Reads the body of a fetch Request without ever holding much more than the limit: request.text()
+// would buffer the whole upload first, and this runs before the caller is authenticated.
+export async function readBodyText(request, max = MAX_BODY_BYTES) {
+  const tooLarge = () => new HttpError(413, 'body_too_large');
+  if (Number(request.headers.get('content-length')) > max) throw tooLarge();
+  if (!request.body) return '';
+  const reader = request.body.getReader();
+  const chunks = [];
+  for (let size = 0; ;) {
+    const { done, value } = await reader.read();
+    if (done) return new TextDecoder().decode(Buffer.concat(chunks));
+    size += value.byteLength;
+    if (size > max) { reader.cancel().catch(() => {}); throw tooLarge(); }
+    chunks.push(value);
+  }
+}
+
 // Parses a JSON body of at most 16 KB.
 export function parseBody(text) {
-  if (text.length > 16_384) throw new HttpError(413, 'body_too_large');
+  if (text.length > MAX_BODY_BYTES) throw new HttpError(413, 'body_too_large');
   if (!text) return {};
   try { const v = JSON.parse(text); return v && typeof v === 'object' ? v : {}; } catch { throw new HttpError(400, 'bad_json'); }
 }
