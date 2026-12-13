@@ -336,6 +336,11 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       }
       await t.run(`INSERT INTO epochs (day, members, minutes, revenue_usd, tier, community_pct, pool_usd, boost, price, closed_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, d, p.members, p.minutes, p.revenueUsd, p.tier, p.percent.community, p.poolUsd, p.boost, REF_PRICE, new Date().toISOString());
+      // /admin/revenue may have replaced the figure after poolStats read it. Paying out from the
+      // old one would leave the revenue row and the payouts disagreeing, so roll back instead.
+      const now = await t.get('SELECT estimated_usd, reported_usd FROM revenue WHERE day = ?', d);
+      const nowUsd = !now ? 0 : now.reported_usd == null ? num(now.estimated_usd) : num(now.reported_usd);
+      if (nowUsd !== p.revenueUsd) fail(409, 'revenue_changed');
     }).catch((e) => {
       if (/unique|duplicate key/i.test(e?.message || '') || e?.code === '23505') fail(409, 'epoch_already_closed');
       throw e;
@@ -679,8 +684,13 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       // A closed epoch has already been paid out from the old figure; changing it now would make
       // /v1/pool disagree with the payouts and epochs rows.
       if (await db.get('SELECT 1 AS x FROM epochs WHERE day = ?', body.day)) fail(409, 'epoch_already_closed');
-      await db.run(`INSERT INTO revenue (day, estimated_usd, reported_usd) VALUES (?, 0, ?)
-        ON CONFLICT (day) DO UPDATE SET reported_usd = excluded.reported_usd`, body.day, usd);
+      // The check above and the write are separate requests on Postgres/D1, so a close can land in
+      // between. The write itself therefore only happens while the day is still open; if it
+      // changed nothing, the day was closed meanwhile.
+      const w = await db.run(`INSERT INTO revenue (day, estimated_usd, reported_usd) SELECT ?, 0, ? WHERE NOT EXISTS (SELECT 1 FROM epochs WHERE day = ?)
+        ON CONFLICT (day) DO UPDATE SET reported_usd = excluded.reported_usd WHERE NOT EXISTS (SELECT 1 FROM epochs WHERE day = ?)`,
+        body.day, usd, body.day, body.day);
+      if (!w || !(Number(w.changes) > 0)) fail(409, 'epoch_already_closed');
       return poolStats(db, body.day);
     },
 

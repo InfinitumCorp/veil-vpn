@@ -309,3 +309,75 @@ test('on a database where both closes pass the check before either writes, the l
   assert.equal(err.message, 'epoch_already_closed');
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM payouts WHERE day = ? AND sid = ?').get(d, sid(t)).n, 1);
 });
+
+// One adapter for the revenue/close races below: `hook(sql)` runs before each statement, so a test
+// can let the other request finish at exactly the wrong moment.
+const hooked = (hook) => {
+  let lock = Promise.resolve();
+  const a = {
+    get: async (s, ...v) => { await hook(s); return db.prepare(s).get(...v); },
+    all: async (s, ...v) => { await hook(s); return db.prepare(s).all(...v); },
+    run: async (s, ...v) => { await hook(s); return { changes: Number(db.prepare(s).run(...v).changes) }; },
+    tx: (fn) => (lock = lock.catch(() => {}).then(async () => {
+      db.exec('BEGIN');
+      try { const r = await fn(a); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; }
+    })),
+  };
+  return a;
+};
+const adminReq = (path) => ({ method: 'POST', path, query: new URLSearchParams(), ip: '198.51.100.10',
+  header: (k) => ({ authorization: `Bearer ${ADMIN}` })[k] });
+
+test('revenue reported while the day is being closed cannot change a day that was paid out', async () => {
+  const d = '2025-03-16';
+  const t = await session();
+  db.prepare('INSERT INTO usage (sid, day, minutes, last_beat) VALUES (?, ?, 30, 0)').run(sid(t), d);
+  db.prepare('INSERT INTO revenue (day, estimated_usd) VALUES (?, 5)').run(d);
+  // The revenue route passes its "already closed?" check, then the close runs to the end, then
+  // the revenue write arrives.
+  let passed = false;
+  const a = hooked(async (s) => {
+    if (!passed && /INSERT INTO revenue/.test(s)) { passed = true; await control.closeEpoch(db2, d); }
+  });
+  const db2 = hooked(async () => {});
+  assert.deepEqual(await control.handle(a, adminReq('/admin/revenue'), async () => ({ day: d, usd: 900 })),
+    [409, { error: 'epoch_already_closed' }]);
+  const e = db.prepare('SELECT revenue_usd FROM epochs WHERE day = ?').get(d);
+  const r = db.prepare('SELECT estimated_usd, reported_usd FROM revenue WHERE day = ?').get(d);
+  assert.equal(e.revenue_usd, 5);
+  assert.equal(r.reported_usd, null, 'the paid-out day keeps the figure it was paid from');
+  // A day with no revenue row at all must not get one written after it closed either.
+  const d2 = '2025-03-17';
+  passed = false;
+  assert.deepEqual(await control.handle(a, adminReq('/admin/revenue'), async () => ({ day: d2, usd: 7 })),
+    [409, { error: 'epoch_already_closed' }]);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM revenue WHERE day = ?').get(d2).n, 0);
+});
+
+test('a close that read the revenue before it was replaced rolls back instead of paying the old figure', async () => {
+  const d = '2025-03-18';
+  const t = await session();
+  db.prepare('INSERT INTO usage (sid, day, minutes, last_beat) VALUES (?, ?, 30, 0)').run(sid(t), d);
+  db.prepare('INSERT INTO revenue (day, estimated_usd) VALUES (?, 5)').run(d);
+  // The close reads the revenue, then /admin/revenue replaces it before the close writes.
+  // (Injected right after that read, before the close opens its transaction: in this test both
+  // share one SQLite connection, so a write inside the transaction would be rolled back with it.)
+  let read = false, done = false;
+  const a = hooked(async (s) => {
+    if (!read) { read = /FROM revenue WHERE day/.test(s); return; }
+    if (!done) {
+      done = true;
+      const [code, ok] = await control.handle(hooked(async () => {}), adminReq('/admin/revenue'), async () => ({ day: d, usd: 900 }));
+      assert.equal(code, 200);
+      assert.equal(ok.revenueUsd, 900);
+    }
+  });
+  await assert.rejects(control.closeEpoch(a, d), (e) => e.code === 409 && e.message === 'revenue_changed');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM epochs WHERE day = ?').get(d).n, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM payouts WHERE day = ?').get(d).n, 0);
+  // Closing again pays from the new figure.
+  const p = await control.closeEpoch(db2(), d);
+  assert.equal(p.revenueUsd, 900);
+  assert.equal(db.prepare('SELECT revenue_usd FROM epochs WHERE day = ?').get(d).revenue_usd, 900);
+});
+const db2 = () => hooked(async () => {});

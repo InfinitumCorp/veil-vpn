@@ -357,7 +357,10 @@ daily, deleted after 3 days. The app tells members why rewards are paused.
    for each closed epoch.
 7. **Daily epoch:** `POST /admin/epoch/close` splits that day's revenue by tier, pays the
    community share to each member by rewarded minutes, applies the treasury boost, and
-   records it on an internal ledger. Users link a Solana address and **claim**, which moves
+   records it on an internal ledger. A closed day's revenue is fixed: `/admin/revenue` for it
+   answers 409 `epoch_already_closed`, even if the close lands while the revenue request is in
+   flight, and a close whose revenue figure was replaced while it ran rolls back with 409
+   `revenue_changed` (run it again). Users link a Solana address and **claim**, which moves
    their balance to the settlement queue (`GET /admin/settlement-queue`).
 
 ### Revenue split (in `shared/economics.js`)
