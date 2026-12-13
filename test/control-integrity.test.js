@@ -3,7 +3,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -93,6 +93,29 @@ test('the same ad event sent at the same moment counts once', async () => {
   assert.equal(db.prepare('SELECT views FROM member_ads WHERE sid = ?').get(sid(t)).views, 1);
 });
 
+test('different ads sent at the same moment cannot pass the daily limit or click without a view', async () => {
+  const t = await session();
+  const ids = JSON.parse(readFileSync('control/ads.json', 'utf8')).map((a) => a.id);
+  assert.ok(ids.length > 1);
+  const d = new Date().toISOString().slice(0, 10);
+  const estimated = () => db.prepare('SELECT estimated_usd AS u FROM revenue WHERE day = ?').get(d)?.u ?? 0;
+  const mine = () => ({ ...db.prepare('SELECT views, clicks FROM member_ads WHERE sid = ? AND day = ?').get(sid(t), d) });
+  // One view below the default limit of 60: only one of the events may still count.
+  db.prepare('INSERT INTO member_ads (sid, day, views, clicks, usd) VALUES (?, ?, 59, 0, 0)').run(sid(t), d);
+  const send = (kind) => Promise.all(ids.map((ad) => inParallel(1, '/v1/ads/event', t, { ad, kind }).then((r) => r[0][1])));
+  const before = estimated();
+  const views = await send('view');
+  assert.equal(views.filter((r) => r.counted).length, 1);
+  assert.deepEqual([...new Set(views.filter((r) => !r.counted).map((r) => r.reason))], ['ad_limit']);
+  assert.equal(mine().views, 60);
+  const one = estimated() - before;
+  assert.ok(one > 0 && one < 0.05, `revenue grew by one view only, got ${one}`);
+  // One view, no click yet: only one click may count, whichever ads they name.
+  db.prepare('UPDATE member_ads SET views = 1 WHERE sid = ? AND day = ?').run(sid(t), d);
+  const clicks = await send('click');
+  assert.equal(clicks.filter((r) => r.counted).length, 1);
+  assert.equal(mine().clicks, 1);
+});
 test('devices connecting at the same moment each get their own WireGuard address', async () => {
   const tokens = [];
   for (let i = 0; i < 6; i++) tokens.push(await session());
