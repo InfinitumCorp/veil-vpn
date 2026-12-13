@@ -441,3 +441,28 @@ test('a wallet changed or removed while a claim is in flight is not paid; the cl
   const q = (await call('/admin/settlement-queue', { admin: true })).body;
   assert.ok(JSON.stringify(q).includes(NEW) && !JSON.stringify(q).includes(OLD), 'queued to the current address only');
 });
+
+test('a ban is not lost when another flag is being added to the same session', async () => {
+  // A copied token is used (which flags shared_token) while the admin bans the session: the ban
+  // lands right before the request writes its flag (separate requests on Postgres/D1).
+  const token = await session();
+  const me = (device) => ({ method: 'GET', path: '/v1/me', query: new URLSearchParams(), ip: '198.51.100.14',
+    header: (k) => ({ authorization: `Bearer ${token}`, 'x-veil-device': device })[k] });
+  assert.equal((await control.handle(db2(), me('victor-phone-000001'), async () => ({})))[0], 200);
+  let banned = false;
+  const a = hooked(async (s) => {
+    if (!banned && /UPDATE sessions SET flags/.test(s)) {
+      banned = true;
+      const [code] = await control.handle(db2(), adminReq('/admin/fraud/ban'), async () => ({ sid: sid(token) }));
+      assert.equal(code, 200);
+    }
+  });
+  assert.equal((await control.handle(a, me('victor-copy-0000001'), async () => ({})))[0], 200);
+  assert.equal(banned, true);
+  const flags = () => db.prepare('SELECT flags FROM sessions WHERE id = ?').get(sid(token)).flags;
+  assert.deepEqual(flags().split(',').sort(), ['banned', 'shared_token']);
+  assert.equal((await call('/v1/claim', { method: 'POST', token })).body.error, 'under_review');
+  // Adding a flag that is already there does not repeat it.
+  await call('/admin/fraud/ban', { method: 'POST', admin: true, body: { sid: sid(token) } });
+  assert.deepEqual(flags().split(',').sort(), ['banned', 'shared_token']);
+});
