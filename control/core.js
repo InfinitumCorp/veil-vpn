@@ -336,6 +336,11 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       }
       await t.run(`INSERT INTO epochs (day, members, minutes, revenue_usd, tier, community_pct, pool_usd, boost, price, closed_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, d, p.members, p.minutes, p.revenueUsd, p.tier, p.percent.community, p.poolUsd, p.boost, REF_PRICE, new Date().toISOString());
+      // /admin/revenue may have replaced the figure after poolStats read it. Paying out from the
+      // old one would leave the revenue row and the payouts disagreeing, so roll back instead.
+      const now = await t.get('SELECT estimated_usd, reported_usd FROM revenue WHERE day = ?', d);
+      const nowUsd = !now ? 0 : now.reported_usd == null ? num(now.estimated_usd) : num(now.reported_usd);
+      if (nowUsd !== p.revenueUsd) fail(409, 'revenue_changed');
     }).catch((e) => {
       if (/unique|duplicate key/i.test(e?.message || '') || e?.code === '23505') fail(409, 'epoch_already_closed');
       throw e;
@@ -618,9 +623,14 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       // The settlement queue only groups by wallet; each payout row carries an envelope the
       // settlement job can open with this session's (or account's) id as its info binding.
       const stored = atrest.sealPayoutBatch(s.account || s.id, atrest.openWallet(s.id, s.wallet));
-      const r = await db.run(`UPDATE payouts SET status = 'queued', wallet = ?, wallet_tag = ? WHERE ${scope} AND status = 'accrued'`,
+      // The ban check above and this write are separate requests on Postgres/D1, so a ban can land
+      // in between. The write therefore carries the same rule: rows a banned identity has a part in
+      // stay 'accrued' (release lets them be claimed again), and the member is told under_review
+      // instead of being shown them as queued.
+      const r = await db.run(`UPDATE payouts SET status = 'queued', wallet = ?, wallet_tag = ? WHERE ${scope} AND status = 'accrued' AND ${fraud.notBanned}`,
         stored, atrest.walletTag(atrest.openWallet(s.id, s.wallet)), key);
-      return { queued: r.changes, ...(await me(db, s)) };
+      if (!(Number(r.changes) > 0) && await fraud.banned(db, s)) fail(409, 'under_review');
+      return { queued: Number(r.changes) || 0, ...(await me(db, s)) };
     },
 
     // Contextual ads: chosen by the server's region only, never by user profile.
@@ -679,8 +689,13 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       // A closed epoch has already been paid out from the old figure; changing it now would make
       // /v1/pool disagree with the payouts and epochs rows.
       if (await db.get('SELECT 1 AS x FROM epochs WHERE day = ?', body.day)) fail(409, 'epoch_already_closed');
-      await db.run(`INSERT INTO revenue (day, estimated_usd, reported_usd) VALUES (?, 0, ?)
-        ON CONFLICT (day) DO UPDATE SET reported_usd = excluded.reported_usd`, body.day, usd);
+      // The check above and the write are separate requests on Postgres/D1, so a close can land in
+      // between. The write itself therefore only happens while the day is still open; if it
+      // changed nothing, the day was closed meanwhile.
+      const w = await db.run(`INSERT INTO revenue (day, estimated_usd, reported_usd) SELECT ?, 0, ? WHERE NOT EXISTS (SELECT 1 FROM epochs WHERE day = ?)
+        ON CONFLICT (day) DO UPDATE SET reported_usd = excluded.reported_usd WHERE NOT EXISTS (SELECT 1 FROM epochs WHERE day = ?)`,
+        body.day, usd, body.day, body.day);
+      if (!w || !(Number(w.changes) > 0)) fail(409, 'epoch_already_closed');
       return poolStats(db, body.day);
     },
 
