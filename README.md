@@ -433,6 +433,11 @@ data in the shared Supabase project "Infinitum Corp" (schema `veil_vpn`, migrati
    in memory only. Add `ENABLE_VLESS=1`, `ENABLE_SHADOWSOCKS=1` and `ENABLE_WS=1` only for the
    censorship-resistant protocols (see above). Paste the JSON it prints into `control/nodes.json`
    or the Worker's `NODES` variable. Do not commit the VLESS id or the Shadowsocks password.
+   The browser proxy refuses connections to the node's own addresses except on ports 80 and 443,
+   so it cannot be used to reach the agent port from behind the firewall. If the node has a public
+   address that is not on a network interface but still reaches the node itself, list it in
+   `SELF_ADDRESSES` in `/etc/veil-node.env`. A control server self-hosted on the same machine must
+   be served on 443.
 3. **Extension stores:** zip `dist/extension` and submit to the Chrome Web Store and Edge
    Add-ons; zip the contents of `dist/firefox` and submit to Firefox Add-ons (AMO), which signs it.
    The add-on id is `veil@infinitum.vpn` in `scripts/build.mjs`; change it before the first upload.

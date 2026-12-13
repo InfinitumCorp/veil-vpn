@@ -14,6 +14,7 @@ import https from 'node:https';
 import net from 'node:net';
 import dgram from 'node:dgram';
 import dns from 'node:dns/promises';
+import os from 'node:os';
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { timingSafeEqual } from 'node:crypto';
 import { sealXts, openXts } from '../third_party/inf512-v1/dist/index.js';
@@ -102,11 +103,28 @@ const isPrivate = (ip) => {
   const l = ip.toLowerCase();
   return l === '::' || /^f[cd]/.test(l) || /^fe[89ab]/.test(l) || l.startsWith('ff');
 };
+// The node's own addresses are public, so isPrivate() lets them through. But a connection from the node
+// to itself goes over loopback, which the firewall accepts: a proxy user could reach the agent port
+// (meant for the control server only) and anything else listening on every interface. Only the ports
+// the whole internet may reach anyway are allowed. SELF_ADDRESSES names addresses of this node that
+// are not on an interface (comma list).
+const SELF_PORTS = new Set([80, 443]);
+const SELF_ADDRESSES = env('SELF_ADDRESSES', '').split(',').map((x) => x.trim()).filter(Boolean);
+// One spelling per address: IPv6 can be written many ways, and ::ffff:a.b.c.d is a.b.c.d.
+const addressKey = (ip) => {
+  const g = net.isIPv6(ip) && ipv6Groups(ip);
+  if (!g) return ip;
+  return g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff ? embeddedV4(g, 6) : g.join(':');
+};
+const isOwnAddress = (ip, interfaces = os.networkInterfaces()) => {
+  const key = addressKey(ip);
+  return [...SELF_ADDRESSES, ...Object.values(interfaces).flat().map((i) => i.address)].some((a) => addressKey(a) === key);
+};
 async function resolveSafe(host, port) {
   if (!port || port < 1 || port > 65535 || BLOCKED_PORTS.has(port)) throw new Error('blocked_port');
   const h = host.replace(/^\[|\]$/g, '');
   const ip = net.isIP(h) ? h : (await dns.lookup(h)).address;
-  if (!ALLOW_PRIVATE && isPrivate(ip)) throw new Error('blocked_destination');
+  if (!ALLOW_PRIVATE && (isPrivate(ip) || (!SELF_PORTS.has(port) && isOwnAddress(ip)))) throw new Error('blocked_destination');
   return ip;
 }
 
@@ -590,5 +608,5 @@ export function start() {
     new Promise((r) => agentServer.listen(AGENT_PORT, AGENT_HOST, () => { console.log(`agent on ${AGENT_HOST}:${AGENT_PORT}${WG_DRY_RUN ? ' (wg dry-run)' : ''}`); r(agentServer); })),
   ]);
 }
-export { isPrivate };
+export { isPrivate, isOwnAddress };
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) start();
