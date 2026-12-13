@@ -623,9 +623,14 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       // The settlement queue only groups by wallet; each payout row carries an envelope the
       // settlement job can open with this session's (or account's) id as its info binding.
       const stored = atrest.sealPayoutBatch(s.account || s.id, atrest.openWallet(s.id, s.wallet));
-      const r = await db.run(`UPDATE payouts SET status = 'queued', wallet = ?, wallet_tag = ? WHERE ${scope} AND status = 'accrued'`,
+      // The ban check above and this write are separate requests on Postgres/D1, so a ban can land
+      // in between. The write therefore carries the same rule: rows a banned identity has a part in
+      // stay 'accrued' (release lets them be claimed again), and the member is told under_review
+      // instead of being shown them as queued.
+      const r = await db.run(`UPDATE payouts SET status = 'queued', wallet = ?, wallet_tag = ? WHERE ${scope} AND status = 'accrued' AND ${fraud.notBanned}`,
         stored, atrest.walletTag(atrest.openWallet(s.id, s.wallet)), key);
-      return { queued: r.changes, ...(await me(db, s)) };
+      if (!(Number(r.changes) > 0) && await fraud.banned(db, s)) fail(409, 'under_review');
+      return { queued: Number(r.changes) || 0, ...(await me(db, s)) };
     },
 
     // Contextual ads: chosen by the server's region only, never by user profile.

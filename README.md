@@ -361,7 +361,9 @@ daily, deleted after 3 days. The app tells members why rewards are paused.
    answers 409 `epoch_already_closed`, even if the close lands while the revenue request is in
    flight, and a close whose revenue figure was replaced while it ran rolls back with 409
    `revenue_changed` (run it again). Users link a Solana address and **claim**, which moves
-   their balance to the settlement queue (`GET /admin/settlement-queue`).
+   their balance to the settlement queue (`GET /admin/settlement-queue`). A claim by a person
+   with a banned session, device or Cumulus ID answers 409 `under_review` and queues nothing,
+   even if the ban lands while the claim is in flight.
 
 ### Revenue split (in `shared/economics.js`)
 

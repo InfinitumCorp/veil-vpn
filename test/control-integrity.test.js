@@ -381,3 +381,30 @@ test('a close that read the revenue before it was replaced rolls back instead of
   assert.equal(db.prepare('SELECT revenue_usd FROM epochs WHERE day = ?').get(d).revenue_usd, 900);
 });
 const db2 = () => hooked(async () => {});
+
+test('a ban that lands while a claim is in flight keeps the rows out of the queue and answers under_review', async () => {
+  // The claim passes its ban check, then the admin bans the person's other device, then the
+  // claim's write arrives (separate requests on Postgres/D1).
+  const WALLET = '3'.repeat(40);
+  const phone = await session('oscar'), laptop = await session('oscar');
+  assert.equal((await call('/v1/wallet', { method: 'POST', token: laptop, body: { address: WALLET } })).status, 200);
+  accrue(laptop, '2026-04-01', 5);
+  let banned = false;
+  const a = hooked(async (s) => {
+    if (!banned && /UPDATE payouts SET status = 'queued'/.test(s)) {
+      banned = true;
+      const [code] = await control.handle(hooked(async () => {}), adminReq('/admin/fraud/ban'), async () => ({ sid: sid(phone) }));
+      assert.equal(code, 200);
+    }
+  });
+  const req = { method: 'POST', path: '/v1/claim', query: new URLSearchParams(), ip: '198.51.100.11',
+    header: (k) => ({ authorization: `Bearer ${laptop}` })[k] };
+  assert.deepEqual(await control.handle(a, req, async () => ({})), [409, { error: 'under_review' }]);
+  assert.equal(banned, true);
+  const status = () => db.prepare('SELECT status FROM payouts WHERE sid = ? AND day = ?').get(sid(laptop), '2026-04-01').status;
+  assert.equal(status(), 'accrued', 'nothing was queued for a banned person');
+  // Releasing the ban lets the same rows be claimed normally.
+  await call('/admin/fraud/release', { method: 'POST', admin: true, body: { sid: sid(phone) } });
+  assert.equal((await call('/v1/claim', { method: 'POST', token: laptop })).body.queued, 1);
+  assert.equal(status(), 'queued');
+});
