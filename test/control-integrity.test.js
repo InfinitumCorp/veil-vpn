@@ -3,7 +3,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -93,6 +93,29 @@ test('the same ad event sent at the same moment counts once', async () => {
   assert.equal(db.prepare('SELECT views FROM member_ads WHERE sid = ?').get(sid(t)).views, 1);
 });
 
+test('different ads sent at the same moment cannot pass the daily limit or click without a view', async () => {
+  const t = await session();
+  const ids = JSON.parse(readFileSync('control/ads.json', 'utf8')).map((a) => a.id);
+  assert.ok(ids.length > 1);
+  const d = new Date().toISOString().slice(0, 10);
+  const estimated = () => db.prepare('SELECT estimated_usd AS u FROM revenue WHERE day = ?').get(d)?.u ?? 0;
+  const mine = () => ({ ...db.prepare('SELECT views, clicks FROM member_ads WHERE sid = ? AND day = ?').get(sid(t), d) });
+  // One view below the default limit of 60: only one of the events may still count.
+  db.prepare('INSERT INTO member_ads (sid, day, views, clicks, usd) VALUES (?, ?, 59, 0, 0)').run(sid(t), d);
+  const send = (kind) => Promise.all(ids.map((ad) => inParallel(1, '/v1/ads/event', t, { ad, kind }).then((r) => r[0][1])));
+  const before = estimated();
+  const views = await send('view');
+  assert.equal(views.filter((r) => r.counted).length, 1);
+  assert.deepEqual([...new Set(views.filter((r) => !r.counted).map((r) => r.reason))], ['ad_limit']);
+  assert.equal(mine().views, 60);
+  const one = estimated() - before;
+  assert.ok(one > 0 && one < 0.05, `revenue grew by one view only, got ${one}`);
+  // One view, no click yet: only one click may count, whichever ads they name.
+  db.prepare('UPDATE member_ads SET views = 1 WHERE sid = ? AND day = ?').run(sid(t), d);
+  const clicks = await send('click');
+  assert.equal(clicks.filter((r) => r.counted).length, 1);
+  assert.equal(mine().clicks, 1);
+});
 test('devices connecting at the same moment each get their own WireGuard address', async () => {
   const tokens = [];
   for (let i = 0; i < 6; i++) tokens.push(await session());
@@ -465,4 +488,42 @@ test('a ban is not lost when another flag is being added to the same session', a
   // Adding a flag that is already there does not repeat it.
   await call('/admin/fraud/ban', { method: 'POST', admin: true, body: { sid: sid(token) } });
   assert.deepEqual(flags().split(',').sort(), ['banned', 'shared_token']);
+});
+
+test('wallet links sent at the same moment cannot pass FRAUD_WALLET_MAX', async () => {
+  const OLD = 'B'.repeat(40), SHARED = 'C'.repeat(40);
+  const tokens = [];
+  for (let i = 0; i < 6; i++) tokens.push(await session(i < 3 ? `race${i}` : undefined));
+  const link = (t, address) => call('/v1/wallet', { method: 'POST', token: t, body: { address } });
+  const walletOf = async (t) => (await call('/v1/me', { token: t })).body.wallet;
+  assert.equal((await link(tokens[0], OLD)).status, 200);
+
+  const all = (await Promise.all(tokens.map((t) => inParallel(1, '/v1/wallet', t, { address: SHARED })))).flat();
+  const linked = all.filter(([status]) => status === 200).length;
+  assert.ok(linked <= 3, `${linked} people linked one wallet`);
+  for (const [i, [status, body]] of all.entries()) {
+    if (status === 200) continue;
+    assert.equal(body.error, 'wallet_in_use');
+    assert.equal(await walletOf(tokens[i]), i === 0 ? OLD : null); // a refused link changes nothing
+  }
+  // One at a time, the free places can still be taken, and no more than that.
+  const statuses = [];
+  for (const t of tokens) statuses.push((await link(t, SHARED)).status);
+  assert.equal(statuses.filter((s) => s === 200).length, 3);
+});
+
+test('a banned person cannot add ad revenue from another device or a new session', async () => {
+  const device = 'device-banned-ad-farm-0001';
+  const view = async (token, dev) => (await call('/v1/ads/event', { method: 'POST', token, device: dev, body: { ad: (await call('/v1/ads')).body.id, kind: 'view' } })).body;
+  const first = await session('adfarm');
+  assert.deepEqual(await view(first, device), { counted: true });
+  await call('/admin/fraud/ban', { method: 'POST', admin: true, body: { sid: sid(first) } });
+  const total = () => db.prepare('SELECT COALESCE(SUM(estimated_usd), 0) AS v FROM revenue').get().v;
+  const before = total();
+  const otherDevice = await session('adfarm'), sameDevice = await session();
+  assert.deepEqual(await view(otherDevice), { counted: false, reason: 'under_review' });
+  assert.deepEqual(await view(sameDevice, device), { counted: false, reason: 'under_review' });
+  assert.equal(total(), before, 'no revenue from a banned person');
+  await call('/admin/fraud/release', { method: 'POST', admin: true, body: { sid: sid(first) } });
+  assert.deepEqual(await view(otherDevice), { counted: true }, 'releasing the ban lets the ads count again');
 });

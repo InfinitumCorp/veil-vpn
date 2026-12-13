@@ -364,14 +364,19 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     if (blocked) { adSeen.delete(k); return { counted: false, reason: blocked }; }
     const v = kind === 'view' ? 1 : 0, c = kind === 'click' ? 1 : 0;
     const usd = kind === 'view' ? CPM_USD / 1000 : CPC_USD;
+    // The check above and this write are separate requests on Postgres/D1, and events for different
+    // ads do not share an adSeen key: the write carries the same limits, and nothing else is
+    // counted unless it changed a row.
+    // Per-member count only (no ad or site detail), so members can see the revenue they helped generate.
+    const room = kind === 'view' ? 'member_ads.views < ?' : 'member_ads.clicks < ? AND member_ads.clicks < member_ads.views';
+    const w = await db.run(`INSERT INTO member_ads (sid, day, views, clicks, usd) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT (sid, day) DO UPDATE SET views = member_ads.views + excluded.views, clicks = member_ads.clicks + excluded.clicks, usd = member_ads.usd + excluded.usd
+      WHERE ${room}`, s.id, d, v, c, usd, kind === 'view' ? fraud.cfg.adViews : fraud.cfg.adClicks);
+    if (!(Number(w.changes) > 0)) { adSeen.delete(k); return { counted: false, reason: 'ad_limit' }; }
     await db.run(`INSERT INTO ad_stats (day, ad, views, clicks) VALUES (?, ?, ?, ?)
       ON CONFLICT (day, ad) DO UPDATE SET views = ad_stats.views + excluded.views, clicks = ad_stats.clicks + excluded.clicks`, d, a.id, v, c);
     await db.run(`INSERT INTO revenue (day, estimated_usd) VALUES (?, ?)
       ON CONFLICT (day) DO UPDATE SET estimated_usd = revenue.estimated_usd + excluded.estimated_usd`, d, usd);
-    // Per-member count only (no ad or site detail), so members can see the revenue they helped generate.
-    await db.run(`INSERT INTO member_ads (sid, day, views, clicks, usd) VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT (sid, day) DO UPDATE SET views = member_ads.views + excluded.views, clicks = member_ads.clicks + excluded.clicks, usd = member_ads.usd + excluded.usd`,
-      s.id, d, v, c, usd);
     return { counted: true };
   }
   // A pass is good only for the session it was earned on, and only until it expires.
@@ -604,11 +609,21 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       // Stored as an inf512-v1 envelope bound to each session's id, plus a keyed tag for matching.
       if (w === null) {
         await db.run('UPDATE sessions SET wallet = NULL, wallet_tag = NULL WHERE ' + (s.account ? 'account = ?' : 'id = ?'), s.account ?? s.id);
-      } else if (s.account) {
-        const ids = (await db.all('SELECT id FROM sessions WHERE account = ?', s.account)).map((r) => r.id);
-        for (const id of ids) await db.run('UPDATE sessions SET wallet = ?, wallet_tag = ? WHERE id = ?', atrest.sealWallet(id, w), tag, id);
       } else {
-        await db.run('UPDATE sessions SET wallet = ?, wallet_tag = ? WHERE id = ?', atrest.sealWallet(s.id, w), tag, s.id);
+        const rows = await db.all('SELECT id, wallet, wallet_tag FROM sessions WHERE ' + (s.account ? 'account = ?' : 'id = ?'), s.account ?? s.id);
+        const written = [];
+        for (const r of rows) {
+          const sealed = atrest.sealWallet(r.id, w);
+          await db.run('UPDATE sessions SET wallet = ?, wallet_tag = ? WHERE id = ?', sealed, tag, r.id);
+          written.push([r, sealed]);
+        }
+        // Links sent at the same moment can all pass the check above. Count again now that ours is stored,
+        // and put the previous wallet back if the limit is passed (unless it has been changed since).
+        const over = await fraud.walletBlock(db, s, tag);
+        if (over) {
+          for (const [r, sealed] of written) await db.run('UPDATE sessions SET wallet = ?, wallet_tag = ? WHERE id = ? AND wallet = ?', r.wallet, r.wallet_tag, r.id, sealed);
+          fail(409, over);
+        }
       }
       return me(db, { ...s, wallet: w });
     },

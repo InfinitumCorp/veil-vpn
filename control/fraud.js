@@ -94,8 +94,10 @@ export function createFraud({ secret, maxMinutes, env }) {
 
   // Ad events count only from sessions in good standing, capped per day; a click needs a view first.
   async function adBlock(db, s, kind, today) {
-    const cur = await db.get('SELECT flags FROM sessions WHERE id = ?', s.id);
+    const cur = await db.get('SELECT device_hash, account, flags FROM sessions WHERE id = ?', s.id);
     if (flagsOf(cur).some((f) => FLAG_BLOCKS.has(f))) return 'under_review';
+    // As in earnBlock: a banned person's new session or other device must not add revenue either.
+    if (await banned(db, { ...cur, id: s.id })) return 'under_review';
     const m = (await db.get('SELECT views, clicks FROM member_ads WHERE sid = ? AND day = ?', s.id, today)) || { views: 0, clicks: 0 };
     if (kind === 'view' && m.views >= cfg.adViews) return 'ad_limit';
     if (kind === 'click' && (m.clicks >= cfg.adClicks || m.clicks >= m.views)) return 'ad_limit';
