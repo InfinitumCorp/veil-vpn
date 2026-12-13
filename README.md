@@ -363,7 +363,9 @@ daily, deleted after 3 days. The app tells members why rewards are paused.
    `revenue_changed` (run it again). Users link a Solana address and **claim**, which moves
    their balance to the settlement queue (`GET /admin/settlement-queue`). A claim by a person
    with a banned session, device or Cumulus ID answers 409 `under_review` and queues nothing,
-   even if the ban lands while the claim is in flight.
+   even if the ban lands while the claim is in flight. A claim whose wallet was changed or
+   removed (on any device of the same Cumulus ID) while it was in flight queues nothing and
+   answers 409 `wallet_changed`; claim again to pay the current address.
 
 ### Revenue split (in `shared/economics.js`)
 

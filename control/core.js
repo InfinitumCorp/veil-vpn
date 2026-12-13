@@ -627,9 +627,19 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       // in between. The write therefore carries the same rule: rows a banned identity has a part in
       // stay 'accrued' (release lets them be claimed again), and the member is told under_review
       // instead of being shown them as queued.
-      const r = await db.run(`UPDATE payouts SET status = 'queued', wallet = ?, wallet_tag = ? WHERE ${scope} AND status = 'accrued' AND ${fraud.notBanned}`,
-        stored, atrest.walletTag(atrest.openWallet(s.id, s.wallet)), key);
-      if (!(Number(r.changes) > 0) && await fraud.banned(db, s)) fail(409, 'under_review');
+      // The address was read at sign-in of this request. Another device of the same person can
+      // change or remove it before this write (a member who removes a wallet they lost must not
+      // have a claim in flight pay it), so the write only happens while the session still holds
+      // exactly the stored value that was read; otherwise nothing is queued and the claim answers
+      // wallet_changed, and a retry queues to the current address.
+      const r = await db.run(`UPDATE payouts SET status = 'queued', wallet = ?, wallet_tag = ? WHERE ${scope} AND status = 'accrued' AND ${fraud.notBanned}
+        AND EXISTS (SELECT 1 FROM sessions w WHERE w.id = ? AND w.wallet = ?)`,
+        stored, atrest.walletTag(atrest.openWallet(s.id, s.wallet)), key, s.id, s.wallet);
+      if (!(Number(r.changes) > 0)) {
+        if (await fraud.banned(db, s)) fail(409, 'under_review');
+        const now = await db.get('SELECT wallet FROM sessions WHERE id = ?', s.id);
+        if (!now || now.wallet !== s.wallet) fail(409, 'wallet_changed');
+      }
       return { queued: Number(r.changes) || 0, ...(await me(db, s)) };
     },
 
