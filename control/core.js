@@ -15,6 +15,8 @@
 // Database adapter `db` (async, `?` placeholders, SQL written to run on SQLite and Postgres):
 //   get(sql, ...args) -> row | undefined     all(sql, ...args) -> rows
 //   run(sql, ...args) -> { changes }         tx(async (db) => ...) -> result
+//   Optional, for databases that run writers side by side (Postgres): lock(key), inside tx only, and
+//   locked(key, async (db) => ...). SQLite has one writer at a time and provides neither.
 //
 // Request `req`: { method, path, query: URLSearchParams, header(name), ip }. `ip` is used only as an
 // in-memory rate-limit key and for the daily-keyed network hash in fraud.js; it is never stored.
@@ -331,6 +333,8 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     // The primary keys on epochs and payouts let only one write; the other rolls back and is
     // answered like any repeat close instead of as a server error.
     await db.tx(async (t) => {
+      // Holds off /admin/revenue for this day until the close has committed.
+      await t.lock?.(`revenue:${d}`);
       for (const r of rows) {
         const m = memberShare({ poolUsd: p.poolUsd, myMinutes: r.minutes, totalMinutes: total, boost: p.boost, price: REF_PRICE });
         await t.run('INSERT INTO payouts (sid, day, minutes, base_veil, pool_usd, pool_veil, status) VALUES (?, ?, ?, ?, ?, ?, ?)',
@@ -732,9 +736,12 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       // The check above and the write are separate requests on Postgres/D1, so a close can land in
       // between. The write itself therefore only happens while the day is still open; if it
       // changed nothing, the day was closed meanwhile.
-      const w = await db.run(`INSERT INTO revenue (day, estimated_usd, reported_usd) SELECT ?, 0, ? WHERE NOT EXISTS (SELECT 1 FROM epochs WHERE day = ?)
+      // On Postgres that is not enough for a close that has not committed yet, so the write also waits
+      // for the day's lock and then sees the epoch.
+      const write = (t) => t.run(`INSERT INTO revenue (day, estimated_usd, reported_usd) SELECT ?, 0, ? WHERE NOT EXISTS (SELECT 1 FROM epochs WHERE day = ?)
         ON CONFLICT (day) DO UPDATE SET reported_usd = excluded.reported_usd WHERE NOT EXISTS (SELECT 1 FROM epochs WHERE day = ?)`,
         body.day, usd, body.day, body.day);
+      const w = db.locked ? await db.locked(`revenue:${body.day}`, write) : await write(db);
       if (!w || !(Number(w.changes) > 0)) fail(409, 'epoch_already_closed');
       return poolStats(db, body.day);
     },
