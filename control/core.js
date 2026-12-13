@@ -37,6 +37,8 @@ export const isDay = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(
 // Upper bound for one day's reported ad revenue. Far above any real day; it only stops typos
 // and absurd values (1e999 parses to Infinity) from turning into payout amounts.
 export const MAX_DAY_REVENUE_USD = 10_000_000;
+// Rows one /admin/settlement/paid call may name (fits in the 16 KB body limit).
+export const MAX_PAID_ROWS = 200;
 // Compares secrets in constant time, so response timing says nothing about how much matched.
 const sameSecret = (a, b) => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
 
@@ -756,20 +758,54 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     'POST /admin/fraud/release': async (db, req, body) => { admin(req); return { released: await fraud.release(db, await reviewSid(db, body.sid)) }; },
     'POST /admin/fraud/ban': async (db, req, body) => { admin(req); return { voided: await fraud.ban(db, await reviewSid(db, body.sid)) }; },
 
+    // Queued payouts, one entry per wallet. With ?rows=1 each entry also lists the rows its amount
+    // is made of; the settlement job reports exactly those back to /admin/settlement/paid.
     'GET /admin/settlement-queue': async (db, req) => {
       admin(req);
+      // One query, so an entry's amount and its rows cannot disagree when a claim lands meanwhile.
+      const rows = await db.all(`SELECT payouts.sid AS sid, payouts.day AS day, payouts.wallet AS wallet, payouts.wallet_tag AS tag,
+        payouts.base_veil + payouts.pool_veil AS veil, s.account AS account
+        FROM payouts LEFT JOIN sessions s ON s.id = payouts.sid WHERE payouts.status = 'queued' AND ${fraud.notBanned}
+        ORDER BY payouts.day, payouts.sid`);
       // Group by the keyed wallet tag (stable across claims; rows queued before tags existed hold
-      // the plain address). One row per group is opened to recover the address.
-      const groups = await db.all(`SELECT COALESCE(wallet_tag, wallet) AS tag, ROUND(SUM(base_veil + pool_veil), 6) AS veil, COUNT(*) AS epochs
-        FROM payouts WHERE status = 'queued' AND ${fraud.notBanned} GROUP BY COALESCE(wallet_tag, wallet)`);
-      const queue = [];
-      for (const g of groups) {
-        // The envelope and the id it is bound to must come from the same row.
-        const row = g.tag == null ? null : await db.get(`SELECT p.sid, p.wallet, s.account FROM payouts p LEFT JOIN sessions s ON s.id = p.sid
-          WHERE p.status = 'queued' AND COALESCE(p.wallet_tag, p.wallet) = ? LIMIT 1`, g.tag);
-        queue.push({ wallet: row ? openClaim(row) : null, veil: num(g.veil), epochs: num(g.epochs) });
+      // the plain address).
+      const groups = new Map();
+      for (const r of rows) {
+        const key = r.tag ?? r.wallet;
+        const g = groups.get(key) || groups.set(key, { key, first: r, veil: 0, payouts: [] }).get(key);
+        g.veil += num(r.veil);
+        g.payouts.push({ sid: r.sid, day: String(r.day) });
       }
-      return { queue };
+      const withRows = req.query.get('rows') === '1';
+      return { queue: [...groups.values()].map((g) => ({
+        // One row per group is opened to recover the address: the envelope and the id it is bound to
+        // come from the same row.
+        wallet: g.key == null ? null : openClaim(g.first),
+        veil: Math.round(g.veil * 1e6) / 1e6, epochs: g.payouts.length,
+        ...(withRows && { payouts: g.payouts }),
+      })) };
+    },
+
+    // Records that queued rows were paid, so they leave the queue and are not paid twice. Rows are
+    // named one by one: marking "everything queued for this wallet" would also cover a claim made
+    // after the queue was read. Safe to repeat. A row that is no longer queued is left as it is and
+    // reported back (e.g. 'void' when a ban landed after the queue was read).
+    'POST /admin/settlement/paid': async (db, req, body) => {
+      admin(req);
+      const list = body.payouts;
+      // The whole list is checked before anything is written.
+      if (!Array.isArray(list) || !list.length || list.length > MAX_PAID_ROWS
+        || !list.every((p) => p && typeof p.sid === 'string' && p.sid && p.sid.length <= 128 && isDay(p.day))) fail(400, 'bad_payouts');
+      let paid = 0, alreadyPaid = 0;
+      const skipped = [];
+      for (const { sid, day: d } of list) {
+        const w = await db.run(`UPDATE payouts SET status = 'paid' WHERE sid = ? AND day = ? AND status = 'queued'`, sid, d);
+        if (Number(w.changes) > 0) { paid++; continue; }
+        const row = await db.get('SELECT status FROM payouts WHERE sid = ? AND day = ?', sid, d);
+        if (row?.status === 'paid') alreadyPaid++;
+        else skipped.push({ sid, day: d, status: row?.status ?? null });
+      }
+      return { paid, alreadyPaid, skipped };
     },
   };
 

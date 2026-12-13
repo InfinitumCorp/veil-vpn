@@ -366,6 +366,12 @@ daily, deleted after 3 days. The app tells members why rewards are paused.
    even if the ban lands while the claim is in flight. A claim whose wallet was changed or
    removed (on any device of the same Cumulus ID) while it was in flight queues nothing and
    answers 409 `wallet_changed`; claim again to pay the current address.
+   **Settling:** read `GET /admin/settlement-queue?rows=1` (each wallet entry lists its rows as
+   `{ sid, day }`), send the payments, then `POST /admin/settlement/paid` with
+   `{ "payouts": [{ "sid": "...", "day": "YYYY-MM-DD" }] }` (up to 200 rows per call). Those rows
+   become `paid` and leave the queue. The call is safe to repeat; rows that are no longer queued
+   are reported in `skipped` with their status. Mark each batch before reading the queue again, or
+   the same rows will be paid twice.
 
 ### Revenue split (in `shared/economics.js`)
 
