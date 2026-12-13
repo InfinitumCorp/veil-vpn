@@ -489,3 +489,25 @@ test('a ban is not lost when another flag is being added to the same session', a
   await call('/admin/fraud/ban', { method: 'POST', admin: true, body: { sid: sid(token) } });
   assert.deepEqual(flags().split(',').sort(), ['banned', 'shared_token']);
 });
+
+test('wallet links sent at the same moment cannot pass FRAUD_WALLET_MAX', async () => {
+  const OLD = 'B'.repeat(40), SHARED = 'C'.repeat(40);
+  const tokens = [];
+  for (let i = 0; i < 6; i++) tokens.push(await session(i < 3 ? `race${i}` : undefined));
+  const link = (t, address) => call('/v1/wallet', { method: 'POST', token: t, body: { address } });
+  const walletOf = async (t) => (await call('/v1/me', { token: t })).body.wallet;
+  assert.equal((await link(tokens[0], OLD)).status, 200);
+
+  const all = (await Promise.all(tokens.map((t) => inParallel(1, '/v1/wallet', t, { address: SHARED })))).flat();
+  const linked = all.filter(([status]) => status === 200).length;
+  assert.ok(linked <= 3, `${linked} people linked one wallet`);
+  for (const [i, [status, body]] of all.entries()) {
+    if (status === 200) continue;
+    assert.equal(body.error, 'wallet_in_use');
+    assert.equal(await walletOf(tokens[i]), i === 0 ? OLD : null); // a refused link changes nothing
+  }
+  // One at a time, the free places can still be taken, and no more than that.
+  const statuses = [];
+  for (const t of tokens) statuses.push((await link(t, SHARED)).status);
+  assert.equal(statuses.filter((s) => s === 200).length, 3);
+});
