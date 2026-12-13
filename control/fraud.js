@@ -25,12 +25,11 @@ export function createFraud({ secret, maxMinutes, env }) {
   const deviceHash = (id) => mac(secret, `device:${id}`);
   const flagsOf = (s) => (s?.flags || '').split(',').filter(Boolean);
 
+  // One statement, never read-then-write: on Postgres/D1 a client request adding 'shared_token'
+  // could otherwise write its older list over an admin's 'banned' and silently lift the ban.
   async function addFlag(db, sid, flag) {
-    const s = await db.get('SELECT flags FROM sessions WHERE id = ?', sid);
-    if (!s) return;
-    const f = new Set(flagsOf(s)); if (f.has(flag)) return;
-    f.add(flag);
-    await db.run('UPDATE sessions SET flags = ? WHERE id = ?', [...f].join(','), sid);
+    await db.run(`UPDATE sessions SET flags = CASE WHEN flags = '' THEN ? ELSE flags || ',' || ? END
+      WHERE id = ? AND ',' || flags || ',' NOT LIKE ?`, flag, flag, sid, `%,${flag},%`);
   }
 
   // Network tag: keyed hash of the address prefix, key rotated daily. `req.ip` is never stored.
