@@ -511,3 +511,19 @@ test('wallet links sent at the same moment cannot pass FRAUD_WALLET_MAX', async 
   for (const t of tokens) statuses.push((await link(t, SHARED)).status);
   assert.equal(statuses.filter((s) => s === 200).length, 3);
 });
+
+test('a banned person cannot add ad revenue from another device or a new session', async () => {
+  const device = 'device-banned-ad-farm-0001';
+  const view = async (token, dev) => (await call('/v1/ads/event', { method: 'POST', token, device: dev, body: { ad: (await call('/v1/ads')).body.id, kind: 'view' } })).body;
+  const first = await session('adfarm');
+  assert.deepEqual(await view(first, device), { counted: true });
+  await call('/admin/fraud/ban', { method: 'POST', admin: true, body: { sid: sid(first) } });
+  const total = () => db.prepare('SELECT COALESCE(SUM(estimated_usd), 0) AS v FROM revenue').get().v;
+  const before = total();
+  const otherDevice = await session('adfarm'), sameDevice = await session();
+  assert.deepEqual(await view(otherDevice), { counted: false, reason: 'under_review' });
+  assert.deepEqual(await view(sameDevice, device), { counted: false, reason: 'under_review' });
+  assert.equal(total(), before, 'no revenue from a banned person');
+  await call('/admin/fraud/release', { method: 'POST', admin: true, body: { sid: sid(first) } });
+  assert.deepEqual(await view(otherDevice), { counted: true }, 'releasing the ban lets the ads count again');
+});
