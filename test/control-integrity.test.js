@@ -408,3 +408,36 @@ test('a ban that lands while a claim is in flight keeps the rows out of the queu
   assert.equal((await call('/v1/claim', { method: 'POST', token: laptop })).body.queued, 1);
   assert.equal(status(), 'queued');
 });
+
+test('a wallet changed or removed while a claim is in flight is not paid; the claim answers wallet_changed', async () => {
+  // The claim reads the wallet at sign-in, then the person's other device replaces (or removes)
+  // it, then the claim's write arrives.
+  const OLD = '4'.repeat(40), NEW = '5'.repeat(40);
+  const phone = await session('peggy'), laptop = await session('peggy');
+  assert.equal((await call('/v1/wallet', { method: 'POST', token: laptop, body: { address: OLD } })).status, 200);
+  accrue(laptop, '2026-05-01', 5);
+  const claimVia = (change) => {
+    let done = false;
+    const a = hooked(async (s) => {
+      if (!done && /UPDATE payouts SET status = 'queued'/.test(s)) {
+        done = true;
+        const [code] = await control.handle(hooked(async () => {}), { method: 'POST', path: '/v1/wallet', query: new URLSearchParams(), ip: '198.51.100.12',
+          header: (k) => ({ authorization: `Bearer ${phone}` })[k] }, async () => ({ address: change }));
+        assert.equal(code, 200);
+      }
+    });
+    return control.handle(a, { method: 'POST', path: '/v1/claim', query: new URLSearchParams(), ip: '198.51.100.13',
+      header: (k) => ({ authorization: `Bearer ${laptop}` })[k] }, async () => ({}));
+  };
+  const status = () => db.prepare('SELECT status FROM payouts WHERE sid = ? AND day = ?').get(sid(laptop), '2026-05-01').status;
+  assert.deepEqual(await claimVia(NEW), [409, { error: 'wallet_changed' }]);
+  assert.equal(status(), 'accrued', 'nothing was queued to the replaced address');
+  assert.deepEqual(await claimVia(null), [409, { error: 'wallet_changed' }]);
+  assert.equal(status(), 'accrued', 'nothing was queued to the removed address');
+  // With the wallet set again and nothing in flight, the claim pays the current address.
+  assert.equal((await call('/v1/wallet', { method: 'POST', token: phone, body: { address: NEW } })).status, 200);
+  assert.equal((await call('/v1/claim', { method: 'POST', token: laptop })).body.queued, 1);
+  assert.equal(status(), 'queued');
+  const q = (await call('/admin/settlement-queue', { admin: true })).body;
+  assert.ok(JSON.stringify(q).includes(NEW) && !JSON.stringify(q).includes(OLD), 'queued to the current address only');
+});
