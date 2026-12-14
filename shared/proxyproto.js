@@ -8,6 +8,7 @@
 // NODES list, not in a public repository, and not in GET /v1/servers.
 import { randomBytes, randomUUID, generateKeyPairSync } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import { ipv6Groups } from './ip.js';
 
 export const XRAY_VERSION = 'v26.11.9';
 // SHA2-256 of the official release zips. provision.sh repeats these; a unit test keeps them in sync.
@@ -39,6 +40,20 @@ const PRIVATE_CIDRS = [
   '::/128', '::1/128', 'fc00::/7', 'fe80::/10', 'ff00::/8',
 ];
 
+// Every port but 80 and 443: what a user may not reach on the node's own addresses (as node.js does).
+const SELF_BLOCKED_PORTS = '1-79,81-442,444-65535';
+// The node's public addresses get past the private ranges above, and a connection from the node to
+// itself goes over loopback, which the firewall accepts (agent port 9101 and other listeners).
+// SELF_ADDRESSES (comma list) names addresses of the node that are not on an interface.
+// The interfaces are passed in: the control Worker bundles this file and has no node:os to ask.
+export function selfAddresses(env, interfaces) {
+  const named = String(env.SELF_ADDRESSES || '').split(',').map((x) => x.trim()).filter(Boolean);
+  const own = Object.values(interfaces).flat().map((i) => i.address);
+  return [...new Set([...named, ...own])];
+}
+
+const ipOk = (s) => (/^\d{1,3}(\.\d{1,3}){3}$/.test(s) ? s.split('.').every((n) => Number(n) <= 255) : !!ipv6Groups(s));
+const DNS_TAG = 'veil-dns';
 const portOk = (p) => Number.isInteger(p) && p >= 1 && p <= 65535;
 const hostOk = (h) => {
   if (typeof h !== 'string' || h.length > 253) return false;
@@ -229,15 +244,29 @@ export function serverConfig(node, opt = {}) {
   if (!opt.allowPrivate) rules.unshift({ type: 'field', ip: PRIVATE_CIDRS, outboundTag: 'block' });
   // Xray 26 also blackholes private addresses on VLESS and Shadowsocks. The loopback
   // smoke test opts out with an allow rule; a real node keeps the default.
+  // finalRules are matched in order, against the address actually dialled, so a host name that
+  // resolves to the node is refused too.
+  // Not the resolver: Xray's own lookups leave through this outbound too. On a node it is a private
+  // address, which the routing rules already keep users from.
+  const resolver = opt.dns || DEFAULTS.dns;
+  const self = (opt.selfAddresses || []).filter((ip) => ip !== resolver);
+  if (!self.every(ipOk)) throw new Error('SELF_ADDRESSES must be a list of IP addresses');
+  const finalRules = [
+    ...(self.length ? [{ action: 'block', ip: self, port: SELF_BLOCKED_PORTS }] : []),
+    ...(opt.allowPrivate ? [{ action: 'allow', ip: ['127.0.0.0/8', '::1/128'] }] : []),
+  ];
   const direct = {
     protocol: 'freedom', tag: 'direct',
     streamSettings: { sockopt: { domainStrategy: 'UseIP' } },
-    ...(opt.allowPrivate ? { settings: { finalRules: [{ action: 'allow', ip: ['127.0.0.0/8', '::1/128'] }] } } : {}),
+    ...(finalRules.length ? { settings: { finalRules } } : {}),
   };
+  // Xray routes its own lookups like any connection, so the private-range rule would drop the queries
+  // to the node's resolver. Only the DNS module carries this tag.
+  rules.unshift({ type: 'field', inboundTag: [DNS_TAG], outboundTag: 'direct' });
   return {
     // No access log and no error log of destinations. journald is already volatile.
     log: { loglevel: 'none' },
-    dns: { servers: [opt.dns || DEFAULTS.dns], queryStrategy: 'UseIPv4', disableFallback: true },
+    dns: { tag: DNS_TAG, servers: [resolver], queryStrategy: 'UseIPv4', disableFallback: true },
     inbounds,
     outbounds: [direct, { protocol: 'blackhole', tag: 'block' }],
     routing: { domainStrategy: 'IPIfNonMatch', rules },
@@ -421,6 +450,7 @@ export function normalizeProvision(opt) {
     dns: opt.dns || DEFAULTS.dns,
     allowPrivate: !!opt.allowPrivate,
     listen: opt.listen || '0.0.0.0',
+    selfAddresses: opt.selfAddresses || [],
     state: opt.state || null,
   };
   if (o.ws && !o.vless && !o.shadowsocks) throw new Error('ENABLE_WS=1 needs ENABLE_VLESS=1 or ENABLE_SHADOWSOCKS=1');
@@ -499,6 +529,7 @@ export function materialize(opt) {
   const server = serverConfig({ id: 'provision', ...publicNode }, {
     realityPrivateKey: state.realityPrivateKey, realityDest: o.realityDest,
     vlessWsLocal: o.vlessWsLocal, ssWsLocal: o.ssWsLocal, dns: o.dns, allowPrivate: o.allowPrivate, listen: o.listen,
+    selfAddresses: o.selfAddresses,
   });
   return { state, publicNode, server, envText: envText(state, o) };
 }
@@ -566,7 +597,7 @@ export function xrayAsset(arch = process.arch) {
   };
 }
 
-function optFromEnv(env) {
+function optFromEnv(env, interfaces) {
   return {
     vless: env.ENABLE_VLESS === '1',
     shadowsocks: env.ENABLE_SHADOWSOCKS === '1',
@@ -584,6 +615,7 @@ function optFromEnv(env) {
     vlessWsLocal: env.VLESS_WS_LOCAL,
     ssWsLocal: env.SS_WS_LOCAL,
     dns: env.XRAY_DNS,
+    selfAddresses: selfAddresses(env, interfaces),
   };
 }
 
@@ -594,7 +626,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   for (const k of ['XRAY_STATE', 'XRAY_CONFIG', 'XRAY_ENV', 'XRAY_PUBLIC', 'XRAY_FRAGMENT']) {
     if (!env[k]) fail(`missing ${k}`);
   }
-  writeProvision(optFromEnv(env), {
+  const { networkInterfaces } = await import('node:os');
+  writeProvision(optFromEnv(env, networkInterfaces()), {
     state: env.XRAY_STATE, config: env.XRAY_CONFIG, envFile: env.XRAY_ENV,
     publicFile: env.XRAY_PUBLIC, fragmentFile: env.XRAY_FRAGMENT,
   }).then((result) => process.stdout.write(JSON.stringify(result.publicNode)), (e) => fail(e.message));

@@ -136,6 +136,14 @@ journal stays in memory. Names the node resolves still pass the tracker filter. 
 credential per node rather than one login per session. Re-running provision with the flags at `0`
 closes the ports and stops `veil-xray`. The Oracle iptables cleanup is unchanged.
 
+The node's own addresses are public, so the private ranges do not cover them. `provision.sh` writes the
+addresses on the node's interfaces into Xray's `finalRules` and blocks every port on them except 80 and
+443, also for host names that resolve to them. Put addresses that are not on an interface in
+`SELF_ADDRESSES` (comma list) when you run it. An existing node gets the rule by running `provision.sh`
+again with the same flags; the keys are kept. Run it again after the node's address changes.
+Xray's own lookups are routed to `10.66.0.1` ahead of the private-range block, which used to drop
+them; re-running `provision.sh` applies this too.
+
 Xray 26 marks Shadowsocks and WebSocket as deprecated in favor of newer transports. They still run
 in the pinned build, which is why the checksum is pinned instead of tracking "latest".
 
