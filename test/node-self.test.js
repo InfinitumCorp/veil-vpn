@@ -32,6 +32,14 @@ test('the proxy refuses the node\'s own public address, except on the web ports'
   assert.equal(await status('GET http://192.0.32.10:9101/health HTTP/1.1\r\nHost: 192.0.32.10:9101'), 403);
 });
 
+// Both used to get through: an empty host connected to localhost (here the agent port, 19811), and a
+// port that is not a whole number threw outside any handler, which stops the node.
+test('the proxy refuses a target with no host or a port that is not a whole number', async () => {
+  for (const dest of [':19811', '[]:19811', '192.0.32.10:80.5', '1.1.1.1:443.5']) {
+    assert.equal(await status(`CONNECT ${dest} HTTP/1.1\r\nHost: x`), 403, dest);
+  }
+});
+
 test('own addresses are read from the network interfaces, in any spelling', () => {
   const interfaces = { eth0: [{ address: '203.0.114.7' }, { address: '2a01:4f8::1' }] };
   for (const ip of ['203.0.114.7', '::ffff:203.0.114.7', '2a01:4f8:0:0:0:0:0:1', '2A01:04F8::0001', '192.0.32.10']) assert.ok(node.isOwnAddress(ip, interfaces), ip);

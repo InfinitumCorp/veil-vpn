@@ -451,6 +451,8 @@ data in the shared Supabase project "Infinitum Corp" (schema `veil_vpn`, migrati
    address that is not on a network interface but still reaches the node itself, list it in
    `SELF_ADDRESSES` in `/etc/veil-node.env`. A control server self-hosted on the same machine must
    be served on 443.
+   It also refuses a `CONNECT` target with no host (which would mean the node's own localhost) or a
+   port that is not a whole number.
 3. **Extension stores:** zip `dist/extension` and submit to the Chrome Web Store and Edge
    Add-ons; zip the contents of `dist/firefox` and submit to Firefox Add-ons (AMO), which signs it.
    The add-on id is `veil@infinitum.vpn` in `scripts/build.mjs`; change it before the first upload.

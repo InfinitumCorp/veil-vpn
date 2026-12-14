@@ -120,10 +120,15 @@ const isOwnAddress = (ip, interfaces = os.networkInterfaces()) => {
   const key = addressKey(ip);
   return [...SELF_ADDRESSES, ...Object.values(interfaces).flat().map((i) => i.address)].some((a) => addressKey(a) === key);
 };
+// The target of a CONNECT is split by hand, so it is checked here: net.connect() throws on a port that
+// is not a whole number (which would stop the node), and connects to localhost when given no address.
+const allowedPort = (port) => Number.isInteger(port) && port >= 1 && port <= 65535 && !BLOCKED_PORTS.has(port);
 async function resolveSafe(host, port) {
-  if (!port || port < 1 || port > 65535 || BLOCKED_PORTS.has(port)) throw new Error('blocked_port');
+  if (!allowedPort(port)) throw new Error('blocked_port');
   const h = host.replace(/^\[|\]$/g, '');
-  const ip = net.isIP(h) ? h : (await dns.lookup(h)).address;
+  // dns.lookup('') answers with no address instead of failing.
+  const ip = net.isIP(h) ? h : h && (await dns.lookup(h)).address;
+  if (!ip) throw new Error('blocked_destination');
   if (!ALLOW_PRIVATE && (isPrivate(ip) || (!SELF_PORTS.has(port) && isOwnAddress(ip)))) throw new Error('blocked_destination');
   return ip;
 }
@@ -189,7 +194,7 @@ function torConnect(host, port) {
 // Destinations for Tor: names are passed to Tor unresolved; private IP literals are refused.
 function torTarget(host, port) {
   if (!TOR_SOCKS) throw new Error('tor_unavailable');
-  if (!port || port < 1 || port > 65535 || BLOCKED_PORTS.has(port)) throw new Error('blocked_port');
+  if (!allowedPort(port)) throw new Error('blocked_port');
   const h = host.replace(/^\[|\]$/g, '');
   if (!h || h.length > 255 || (net.isIP(h) && isPrivate(h) && !ALLOW_PRIVATE)) throw new Error('blocked_destination');
   return h;
