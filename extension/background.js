@@ -36,6 +36,9 @@ async function anonSession() {
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.token) throw new Error(j.error || `http_${r.status}`);
+    // A sign-in that finished while this was on its way wins: do not put an anonymous session over it.
+    const newer = await get('local', 'session');
+    if (newer) return newer;
     await set('local', 'session', j.token);
     return j.token;
   })().finally(() => { anonPending = null; });
@@ -51,8 +54,9 @@ async function api(path, { method = 'GET', body } = {}, retried = false) {
     body: body ? JSON.stringify(body) : undefined,
   });
   // The server no longer accepts this session: drop it and carry on with a fresh anonymous one.
+  // A late answer about an older session must not drop the one that has replaced it.
   if (r.status === 401) {
-    await forgetSignIn();
+    if (await get('local', 'session') === token) await forgetSignIn();
     if (!retried) return api(path, { method, body }, true);
     throw new Error('sign_in_required');
   }
