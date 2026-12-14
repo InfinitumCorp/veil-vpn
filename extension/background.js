@@ -170,7 +170,9 @@ if (FIREFOX) {
     if (route === undefined) route = (await get('session', 'route')) || null;   // event page woke up
     const host = new URL(d.url).hostname;
     if (!route || host === CONTROL_HOST || LOCAL.test(host)) return { type: 'direct' };
-    return { type: route.scheme === 'https' ? 'https' : 'http', host: route.host, port: route.port, failoverTimeout: 5 };
+    // The closing null matters: without it Firefox falls back to its own proxy settings (the system
+    // proxy, say) when the node does not answer, and traffic leaves outside the kill switch.
+    return [{ type: route.scheme === 'https' ? 'https' : 'http', host: route.host, port: route.port, failoverTimeout: 5 }, null];
   }, { urls: ['<all_urls>'] });
 }
 

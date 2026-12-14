@@ -357,6 +357,8 @@ daily, deleted after 3 days. The app tells members why rewards are paused.
 4. **Kill switch:** if the node fails, the proxy stays in place so pages fail instead of
    leaking; the extension retries with backoff (3 s up to 60 s). With the kill switch off it
    falls back to a direct connection.
+   In Firefox each proxied request also names no fallback, so a configured system proxy is not used
+   in the node's place.
 5. **Rewards:** once a minute, if the user is active, the extension sends a heartbeat. The
    server credits 1 minute (0.1 $VEIL), at most once per 55 s, only while connected, up to
    240 minutes a day. No browsing data is involved.
