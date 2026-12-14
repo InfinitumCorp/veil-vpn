@@ -455,6 +455,8 @@ data in the shared Supabase project "Infinitum Corp" (schema `veil_vpn`, migrati
    be served on 443.
    It also refuses a `CONNECT` target with no host (which would mean the node's own localhost) or a
    port that is not a whole number.
+   Once it has refused a `CONNECT`, or the destination of a tunnel has closed, it drops the client's
+   connection after 5 seconds (`CLOSE_LINGER_MS`) even if the client never closes its side.
 3. **Extension stores:** zip `dist/extension` and submit to the Chrome Web Store and Edge
    Add-ons; zip the contents of `dist/firefox` and submit to Firefox Add-ons (AMO), which signs it.
    The add-on id is `veil@infinitum.vpn` in `scripts/build.mjs`; change it before the first upload.

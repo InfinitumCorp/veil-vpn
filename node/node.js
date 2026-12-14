@@ -35,6 +35,7 @@ const AGENT_SECRET = env('AGENT_SECRET', '');
 const CAPACITY = Number(env('CAPACITY', 2000));            // concurrent tunnels at 100% load
 const PER_TOKEN = Number(env('MAX_CONNS_PER_TOKEN', 256));
 const IDLE_MS = Number(env('TUNNEL_IDLE_MS', 300_000));     // a tunnel with no traffic this long is closed
+const LINGER_MS = Number(env('CLOSE_LINGER_MS', 5000));    // how long a finished connection waits for the client to close
 const ALLOW_PRIVATE = env('ALLOW_PRIVATE', '') === '1';   // tests only
 const WG_IFACE = env('WG_IFACE', 'wg0');
 const AWG_IFACE = env('AWG_IFACE', 'awg0');   // AmneziaWG: peers in 10.70.0.0/16
@@ -205,8 +206,19 @@ const track = (token, conn) => {
   tunnels++; active.set(token, (active.get(token) || 0) + 1);
   conn.once('close', () => { tunnels--; const n = active.get(token) - 1; n > 0 ? active.set(token, n) : active.delete(token); });
 };
+// Call once nothing more will be sent to a client. The sockets of an HTTP server stay half-open after
+// end(): without this, a client that never closes its side keeps one for as long as it likes, with or
+// without a token, until the node has no file descriptors left.
+function release(sock) {
+  const drop = () => sock.destroy();
+  sock.setTimeout(IDLE_MS, drop);   // a client that stops reading never takes the last bytes
+  const wait = () => { const t = setTimeout(drop, LINGER_MS); sock.once('close', () => clearTimeout(t)); };
+  if (sock.writableFinished) wait(); else sock.once('finish', wait);
+}
+// A final answer to a CONNECT. resume() reads (and discards) what the client sends, so its own close is seen.
+const refuse = (sock, response) => { sock.resume(); sock.end(response); release(sock); };
 const TOO_MANY = 'HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n';
-const deny407 = (sock) => sock.end('HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="VEIL"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+const deny407 = (sock) => refuse(sock, 'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="VEIL"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
 
 // ---------- Xray (VLESS / Shadowsocks), optional ----------
 function splitHostPort(addr) {
@@ -290,17 +302,17 @@ const onConnect = async (req, client, head) => {
   const a = authorize(req);
   if (!a) return deny407(client);
   const { token } = a;
-  if ((active.get(token) || 0) >= PER_TOKEN) return client.end(TOO_MANY);
+  if ((active.get(token) || 0) >= PER_TOKEN) return refuse(client, TOO_MANY);
   // Counted from here, before any await: tunnels opened in parallel would otherwise all pass the
   // check above while each is still resolving its destination. The client's close releases it.
   track(token, client);
   const i = req.url.lastIndexOf(':');
   const host = req.url.slice(0, i), port = Number(req.url.slice(i + 1));
-  if (blockedHost(a, host)) return client.end(BLOCKED_RESPONSE);
+  if (blockedHost(a, host)) return refuse(client, BLOCKED_RESPONSE);
   if (a.tor) {
     let up;
     try { up = await torConnect(torTarget(host, port), port); }
-    catch (e) { return client.end(`HTTP/1.1 ${/^blocked_/.test(e.message) ? '403 Forbidden' : '502 Bad Gateway'}\r\nContent-Length: 0\r\n\r\n`); }
+    catch (e) { return refuse(client, `HTTP/1.1 ${/^blocked_/.test(e.message) ? '403 Forbidden' : '502 Bad Gateway'}\r\nContent-Length: 0\r\n\r\n`); }
     // The client may have gone while Tor was connecting; its 'close' has already fired.
     if (client.destroyed) return up.destroy();
     client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
@@ -309,12 +321,13 @@ const onConnect = async (req, client, head) => {
     // Both ends: destroying only the far one would leave the browser's side open, and counted, for ever.
     up.setTimeout(IDLE_MS, () => { up.destroy(); client.destroy(); });
     up.on('error', () => client.destroy());
+    up.on('close', () => release(client));
     client.on('close', () => up.destroy());
     return;
   }
   let ip;
-  try { ip = await resolveSafe(host, port); } catch { return client.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n'); }
-  if (a.geo && geo && geo.blocksIp(ip)) { blockedCount.add(`t:${a.sid}`); return client.end(BLOCKED_RESPONSE); }
+  try { ip = await resolveSafe(host, port); } catch { return refuse(client, 'HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n'); }
+  if (a.geo && geo && geo.blocksIp(ip)) { blockedCount.add(`t:${a.sid}`); return refuse(client, BLOCKED_RESPONSE); }
   if (client.destroyed) return;
   const upstream = net.connect(port, ip, () => {
     client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
@@ -323,6 +336,7 @@ const onConnect = async (req, client, head) => {
   });
   upstream.setTimeout(IDLE_MS, () => { upstream.destroy(); client.destroy(); });
   upstream.on('error', () => client.destroy());
+  upstream.on('close', () => release(client));
   client.on('close', () => upstream.destroy());
 };
 
