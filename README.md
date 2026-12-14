@@ -338,7 +338,9 @@ All rules are in `control/fraud.js` and can be tuned with environment variables.
 
 Review with `GET /admin/fraud`, then `POST /admin/fraud/release` (pay held payouts) or
 `POST /admin/fraud/ban` (void them), each with `{ "sid": "..." }` (a missing or non-string id is 400 `bad_sid`; an id with no session is 404 `unknown_session`). A ban also stops every session on the same device or Cumulus ID from claiming, and keeps their queued payouts out of the settlement queue until it is released. Flags are appended in a single database statement, so a client request that flags a session at the same moment cannot overwrite a ban. Behind your own reverse proxy,
-set `TRUST_PROXY=1` so the network check uses `X-Forwarded-For`. Privacy: no IP address or raw
+set `TRUST_PROXY=1` so the network check and rate limits use the address the proxy appended to
+`X-Forwarded-For` (the last entry; earlier ones are the client's own text). With a chain of proxies that
+each append, set it to their number. Leave it `0` when clients can reach the server directly. Privacy: no IP address or raw
 device ID is stored; the network tag is a keyed hash of the address block with a key that changes
 daily, deleted after 3 days. The app tells members why rewards are paused.
 

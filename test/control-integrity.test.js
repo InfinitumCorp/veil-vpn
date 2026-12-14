@@ -598,3 +598,13 @@ test('paid payouts leave the settlement queue, and only the rows that were named
   assert.deepEqual((await paid([...left.payouts, { sid: 'nobody', day: '2026-02-01' }])).body,
     { paid: 0, alreadyPaid: 0, skipped: [{ sid: sid(t), day: '2026-02-03', status: 'void' }, { sid: 'nobody', day: '2026-02-01', status: null }] });
 });
+
+test('behind our own proxy, a client cannot pick its address by sending X-Forwarded-For itself', async () => {
+  // The proxy appends the address it saw; what stands before it is the client's own text.
+  const statuses = [];
+  for (let i = 0; i < 11; i++) {
+    const r = await fetch('http://127.0.0.1:19701/v1/session', { method: 'POST', headers: { 'x-forwarded-for': `10.${i}.0.1, 198.51.100.77` } });
+    statuses.push(r.status);
+  }
+  assert.deepEqual(statuses, [...Array(10).fill(200), 429]);
+});

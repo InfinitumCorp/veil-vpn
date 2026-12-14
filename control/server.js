@@ -6,10 +6,11 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { createControl, parseBody, CORS, HttpError } from './core.js';
+import { forwardedIp } from '../shared/ip.js';
 
 const env = (k, d) => process.env[k] ?? d;
 const PORT = Number(env('PORT', 8787));
-const TRUST_PROXY = env('TRUST_PROXY', '0') === '1';  // read X-Forwarded-For (only behind your own proxy)
+const TRUST_PROXY = Number(env('TRUST_PROXY', '0'));   // how many proxies of your own append to X-Forwarded-For (0: none)
 
 // ---------- database ----------
 const db = new DatabaseSync(env('DB_PATH', 'veil.db'));
@@ -83,11 +84,10 @@ const server = http.createServer(async (req, res) => {
   let url;
   // "//" and the like do not parse, and an exception here would stop the whole server.
   try { url = new URL(req.url, 'http://x'); } catch { return send(res, 400, { error: 'bad_request' }); }
-  const xff = TRUST_PROXY && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
   const r = {
     method: req.method, path: url.pathname, query: url.searchParams,
     header: (k) => req.headers[k.toLowerCase()],
-    ip: xff || req.socket.remoteAddress || '',
+    ip: forwardedIp(req.headers['x-forwarded-for'], TRUST_PROXY) || req.socket.remoteAddress || '',
   };
   const [code, body] = await control.handle(adb, r, async () => parseBody(await readText(req)));
   send(res, code, body);
