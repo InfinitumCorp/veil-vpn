@@ -241,7 +241,7 @@ async function disconnect() {
 }
 function badge(on) {
   chrome.action.setBadgeText({ text: on ? 'ON' : '' });
-  chrome.action.setBadgeBackgroundColor({ color: '#14866d' });
+  chrome.action.setBadgeBackgroundColor({ color: '#333333' });
 }
 
 // The node answers 407; supply the current token. Give up after two tries per request.

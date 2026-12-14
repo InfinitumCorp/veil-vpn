@@ -15,6 +15,7 @@ const area = (m) => ({
 });
 const on = () => ({ addListener() {} });
 let route;   // the proxy.onRequest listener
+const badgeColours = [];
 const dir = mkdtempSync(path.join(tmpdir(), 'veil-ext-ff-'));
 let handlers;
 
@@ -31,7 +32,7 @@ before(async () => {
     proxy: { onRequest: { addListener: (f) => { route = f; } } },
     webRequest: { onAuthRequired: on(), onCompleted: on(), onErrorOccurred: on() },
     alarms: { create() {}, clear() {}, onAlarm: on() }, idle: { queryState: async () => 'active' },
-    action: { setBadgeText() {}, setBadgeBackgroundColor() {} },
+    action: { setBadgeText() {}, setBadgeBackgroundColor({ color }) { badgeColours.push(color); } },
   };
   globalThis.fetch = async (url) => {
     const u = String(url);
@@ -57,4 +58,9 @@ test('the control server and this machine stay direct, and so does everything af
   assert.deepEqual(await route({ url: 'http://127.0.0.1:8080/' }), { type: 'direct' });
   await handlers.disconnect();
   assert.deepEqual(await route({ url: 'https://example.com/' }), { type: 'direct' });
+});
+
+test('the toolbar badge is black, white or grey', () => {
+  assert.ok(badgeColours.length > 0);
+  for (const colour of badgeColours) assert.match(colour, /^#([0-9a-f]{2})\1\1$/i);
 });
