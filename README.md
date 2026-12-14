@@ -231,6 +231,9 @@ On by default for everyone; Settings → "Block trackers" turns it off (the app 
 - **Android (WireGuard):** the tunnel's DNS server, `10.66.0.1:53`, is the VEIL filter in `node/blocker.js`
   (UDP and TCP). Listed names get "no such domain"; everything else goes to a private unbound resolver on
   `127.0.0.1:5335` that logs nothing. Enabled on a node by `DNS_LISTEN` (provision.sh sets it).
+  So that one client cannot use up the node's ports, one tunnel address may have at most 100 queries waiting
+  for the resolver (1,000 for all clients together) and 32 DNS-over-TCP connections open (`DNS_LIMITS`).
+  Queries over the limit are dropped (UDP) or the connection is closed (TCP).
 - **Browsers (proxy):** the node refuses connections to listed hosts with `403` and `X-Veil-Blocked: tracker`.
 - **List:** `node/blocklist.txt` (VEIL's own ~100 domains, always loaded) plus, on real nodes, the public
   StevenBlack hosts list (MIT), refreshed weekly by a systemd timer and reloaded by the node every hour.
