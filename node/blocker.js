@@ -76,11 +76,45 @@ export function nxdomain(msg) {
   return r;
 }
 
+// Every forwarded query holds a socket to the resolver until it is answered (4 s at most). Without a
+// limit one tunnel client can flood the filter and use up the node's ports and memory for everyone.
+export const DNS_LIMITS = {
+  perClient: 100,      // queries one tunnel address may have waiting, UDP and TCP together
+  // The same for queries from the filter's own address: Xray on the node asks for all its VLESS and
+  // Shadowsocks users from there. Below `total`, so tunnel clients keep the rest. A tunnel client
+  // cannot claim this address: Linux drops packets that arrive with a local source.
+  own: 500,
+  total: 1000,         // the same for all clients
+  tcpPerClient: 32,    // open DNS-over-TCP connections from one tunnel address
+};
+
+// Counts what each key holds, up to limit(key). take() returns the function that gives the place back (safe to call
+// twice), or null when the key or the whole table is full.
+function slots(limit, total = Infinity) {
+  const held = new Map();
+  let all = 0;
+  return (key) => {
+    const n = held.get(key) || 0;
+    if (n >= limit(key) || all >= total) return null;
+    held.set(key, n + 1); all++;
+    let mine = true;
+    return () => {
+      if (!mine) return;
+      mine = false; all--;
+      const left = held.get(key) - 1;
+      if (left > 0) held.set(key, left); else held.delete(key);
+    };
+  };
+}
+
 // DNS filter for tunnel clients. `allows(ip)` says whether that client turned blocking off.
-export function startDnsFilter({ listen, upstream, list, counter, allows, geoMatch }) {
+export function startDnsFilter({ listen, upstream, list, counter, allows, geoMatch, limits }) {
+  const max = { ...DNS_LIMITS, ...limits };
   const blockedName = (name, ip) => nameBlocked(list(), name, geoMatch ? (n) => geoMatch(n, ip) : undefined);
   const [lh, lp] = [listen.slice(0, listen.lastIndexOf(':')), Number(listen.slice(listen.lastIndexOf(':') + 1))];
   const [uh, up] = [upstream.slice(0, upstream.lastIndexOf(':')), Number(upstream.slice(upstream.lastIndexOf(':') + 1))];
+  const query = slots((ip) => (ip === lh ? max.own : max.perClient), max.total);
+  const connection = slots(() => max.tcpPerClient);
   const sock = dgram.createSocket('udp4');
   sock.on('message', (msg, rinfo) => {
     if (!rinfo.port) return;   // send() throws on port 0, and a tunnel client can forge it
@@ -89,9 +123,11 @@ export function startDnsFilter({ listen, upstream, list, counter, allows, geoMat
       counter.add(rinfo.address);
       return sock.send(nxdomain(msg), rinfo.port, rinfo.address);
     }
+    const release = query(rinfo.address);
+    if (!release) return;      // over the limit: dropped, and the client's resolver asks again
     const fwd = dgram.createSocket('udp4');
     let open = true;
-    const done = () => { if (open) { open = false; clearTimeout(t); fwd.close(); } };  // close() twice throws
+    const done = () => { if (open) { open = false; clearTimeout(t); release(); fwd.close(); } };  // close() twice throws
     const t = setTimeout(done, 4000);
     fwd.on('message', (reply) => { if (open) { done(); sock.send(reply, rinfo.port, rinfo.address); } });
     fwd.on('error', done);
@@ -102,6 +138,10 @@ export function startDnsFilter({ listen, upstream, list, counter, allows, geoMat
   // and messages too short to be DNS (a run of zero-length frames) open none.
   const TCP_INFLIGHT = 16;
   const tcp = net.createServer((c) => {
+    const ip = String(c.remoteAddress || '').replace(/^::ffff:/, '');
+    const leave = connection(ip);
+    if (!leave) return c.destroy();
+    c.once('close', leave);
     let buf = Buffer.alloc(0);
     let inflight = 0;
     c.setTimeout(10_000, () => c.destroy());
@@ -113,10 +153,11 @@ export function startDnsFilter({ listen, upstream, list, counter, allows, geoMat
         if (msg.length < 12) continue;
         if (inflight >= TCP_INFLIGHT) { c.destroy(); return; }
         const name = queryName(msg);
-        const ip = String(c.remoteAddress || '').replace(/^::ffff:/, '');
         if (name && !allows(ip) && blockedName(name, ip)) { counter.add(ip); c.write(framed(nxdomain(msg))); continue; }
+        const release = query(ip);
+        if (!release) { c.destroy(); return; }
         const up = net.connect(uport, uh, () => up.write(framed(msg)));
-        inflight++; up.once('close', () => { inflight--; });
+        inflight++; up.once('close', () => { inflight--; release(); });
         let ub = Buffer.alloc(0);
         up.setTimeout(4000, () => up.destroy());
         up.on('error', () => {});

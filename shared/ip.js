@@ -31,3 +31,11 @@ export function networkOf(ip, v6Groups = 3) {
   if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff) return `${g[6] >> 8}.${g[6] & 255}.${g[7] >> 8}`;
   return g.slice(0, v6Groups).map((x) => x.toString(16)).join(':');
 }
+
+// The client address seen by a chain of `hops` proxies of our own. Each appends the address it was
+// reached from to X-Forwarded-For, so only the last `hops` entries are theirs; anything before them is
+// whatever the client sent. '' when hops is not a positive whole number or the header is shorter.
+export function forwardedIp(header, hops) {
+  if (!Number.isInteger(hops) || hops < 1) return '';
+  return String(header || '').split(',').map((x) => x.trim()).at(-hops) || '';
+}

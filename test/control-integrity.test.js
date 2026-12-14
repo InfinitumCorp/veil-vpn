@@ -548,3 +548,63 @@ test('heartbeats from many sessions at the same moment cannot pass FRAUD_NET_MAX
   for (const t of tokens) await beat(t);
   assert.equal(earning(), 8);
 });
+
+test('connects sent at the same moment cannot pass the WireGuard key limit of a session', async () => {
+  const t = await session();
+  const connect = (publicKey) => ({ server: 'w', mode: 'wireguard', publicKey, manual: true });
+  const newKey = () => randomBytes(32).toString('base64');
+  const held = () => db.prepare('SELECT COUNT(*) AS c FROM wg_peers WHERE sid = ?').get(sid(t)).c;
+  const keys = Array.from({ length: 14 }, newKey);
+  const all = (await Promise.all(keys.map((k) => inParallel(1, '/v1/connect', t, connect(k))))).flat();
+
+  assert.ok(held() <= 10, `${held()} keys held by one session`);
+  for (const [i, [status, body]] of all.entries()) {
+    if (status === 200) continue;
+    assert.deepEqual([status, body.error], [429, 'peer_limit']);
+    assert.equal(told.has(keys[i]), false, 'a refused key never reaches the server');
+  }
+  // One at a time the limit keeps working as before: a new key replaces the one ending soonest.
+  for (let i = 0; i < 12; i++) assert.equal((await call('/v1/connect', { method: 'POST', token: t, body: connect(newKey()) })).status, 200);
+  assert.equal(held(), 10);
+});
+
+test('paid payouts leave the settlement queue, and only the rows that were named', async () => {
+  const wallet = 'PaidRows'.repeat(5);
+  const t = await session();
+  assert.equal((await call('/v1/wallet', { method: 'POST', token: t, body: { address: wallet } })).status, 200);
+  accrue(t, '2026-02-01', 1); accrue(t, '2026-02-02', 2);
+  assert.equal((await call('/v1/claim', { method: 'POST', token: t })).status, 200);
+  const entry = async () => (await call('/admin/settlement-queue?rows=1', { admin: true })).body.queue.find((x) => x.wallet === wallet);
+  const read = await entry();
+  assert.deepEqual([read.veil, read.epochs], [3, 2]);
+  assert.deepEqual(read.payouts, [{ sid: sid(t), day: '2026-02-01' }, { sid: sid(t), day: '2026-02-02' }]);
+  // A claim made after the queue was read must stay queued when the read rows are marked paid.
+  accrue(t, '2026-02-03', 4);
+  assert.equal((await call('/v1/claim', { method: 'POST', token: t })).body.queued, 1);
+  const paid = (payouts, admin = true) => call('/admin/settlement/paid', { method: 'POST', admin, body: { payouts } });
+  assert.equal((await paid(read.payouts, false)).status, 401);
+  // One bad item refuses the whole list: nothing is written.
+  for (const bad of [undefined, [], [...read.payouts, { sid: sid(t), day: '2026-02-30' }], [...read.payouts, null], [{ sid: 7, day: '2026-02-01' }], Array(201).fill(read.payouts[0])]) {
+    const r = await paid(bad);
+    assert.deepEqual([r.status, r.body.error], [400, 'bad_payouts']);
+  }
+  assert.equal((await entry()).veil, 7);
+  assert.deepEqual((await paid(read.payouts)).body, { paid: 2, alreadyPaid: 0, skipped: [] });
+  assert.deepEqual((await paid(read.payouts)).body, { paid: 0, alreadyPaid: 2, skipped: [] });
+  const left = await entry();
+  assert.deepEqual([left.veil, left.payouts], [4, [{ sid: sid(t), day: '2026-02-03' }]]);
+  // Voided by a ban after the queue was read, or never there: reported, not turned into paid.
+  assert.equal((await call('/admin/fraud/ban', { method: 'POST', admin: true, body: { sid: sid(t) } })).status, 200);
+  assert.deepEqual((await paid([...left.payouts, { sid: 'nobody', day: '2026-02-01' }])).body,
+    { paid: 0, alreadyPaid: 0, skipped: [{ sid: sid(t), day: '2026-02-03', status: 'void' }, { sid: 'nobody', day: '2026-02-01', status: null }] });
+});
+
+test('behind our own proxy, a client cannot pick its address by sending X-Forwarded-For itself', async () => {
+  // The proxy appends the address it saw; what stands before it is the client's own text.
+  const statuses = [];
+  for (let i = 0; i < 11; i++) {
+    const r = await fetch('http://127.0.0.1:19701/v1/session', { method: 'POST', headers: { 'x-forwarded-for': `10.${i}.0.1, 198.51.100.77` } });
+    statuses.push(r.status);
+  }
+  assert.deepEqual(statuses, [...Array(10).fill(200), 429]);
+});

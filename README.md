@@ -136,6 +136,14 @@ journal stays in memory. Names the node resolves still pass the tracker filter. 
 credential per node rather than one login per session. Re-running provision with the flags at `0`
 closes the ports and stops `veil-xray`. The Oracle iptables cleanup is unchanged.
 
+The node's own addresses are public, so the private ranges do not cover them. `provision.sh` writes the
+addresses on the node's interfaces into Xray's `finalRules` and blocks every port on them except 80 and
+443, also for host names that resolve to them. Put addresses that are not on an interface in
+`SELF_ADDRESSES` (comma list) when you run it. An existing node gets the rule by running `provision.sh`
+again with the same flags; the keys are kept. Run it again after the node's address changes.
+Xray's own lookups are routed to `10.66.0.1` ahead of the private-range block, which used to drop
+them; re-running `provision.sh` applies this too.
+
 Xray 26 marks Shadowsocks and WebSocket as deprecated in favor of newer transports. They still run
 in the pinned build, which is why the checksum is pinned instead of tracking "latest".
 
@@ -231,6 +239,11 @@ On by default for everyone; Settings → "Block trackers" turns it off (the app 
 - **Android (WireGuard):** the tunnel's DNS server, `10.66.0.1:53`, is the VEIL filter in `node/blocker.js`
   (UDP and TCP). Listed names get "no such domain"; everything else goes to a private unbound resolver on
   `127.0.0.1:5335` that logs nothing. Enabled on a node by `DNS_LISTEN` (provision.sh sets it).
+  So that one client cannot use up the node's ports, one tunnel address may have at most 100 queries waiting
+  for the resolver (1,000 for all clients together) and 32 DNS-over-TCP connections open (`DNS_LIMITS`).
+  Queries over the limit are dropped (UDP) or the connection is closed (TCP).
+  Xray's lookups for all VLESS and Shadowsocks users come from the node's own address, which may have 500
+  waiting; the rest of the 1,000 stays free for tunnel clients.
 - **Browsers (proxy):** the node refuses connections to listed hosts with `403` and `X-Veil-Blocked: tracker`.
 - **List:** `node/blocklist.txt` (VEIL's own ~100 domains, always loaded) plus, on real nodes, the public
   StevenBlack hosts list (MIT), refreshed weekly by a systemd timer and reloaded by the node every hour.
@@ -325,7 +338,9 @@ All rules are in `control/fraud.js` and can be tuned with environment variables.
 
 Review with `GET /admin/fraud`, then `POST /admin/fraud/release` (pay held payouts) or
 `POST /admin/fraud/ban` (void them), each with `{ "sid": "..." }` (a missing or non-string id is 400 `bad_sid`; an id with no session is 404 `unknown_session`). A ban also stops every session on the same device or Cumulus ID from claiming, and keeps their queued payouts out of the settlement queue until it is released. Flags are appended in a single database statement, so a client request that flags a session at the same moment cannot overwrite a ban. Behind your own reverse proxy,
-set `TRUST_PROXY=1` so the network check uses `X-Forwarded-For`. Privacy: no IP address or raw
+set `TRUST_PROXY=1` so the network check and rate limits use the address the proxy appended to
+`X-Forwarded-For` (the last entry; earlier ones are the client's own text). With a chain of proxies that
+each append, set it to their number. Leave it `0` when clients can reach the server directly. Privacy: no IP address or raw
 device ID is stored; the network tag is a keyed hash of the address block with a key that changes
 daily, deleted after 3 days. The app tells members why rewards are paused.
 
@@ -360,12 +375,19 @@ daily, deleted after 3 days. The app tells members why rewards are paused.
    records it on an internal ledger. A closed day's revenue is fixed: `/admin/revenue` for it
    answers 409 `epoch_already_closed`, even if the close lands while the revenue request is in
    flight, and a close whose revenue figure was replaced while it ran rolls back with 409
-   `revenue_changed` (run it again). Users link a Solana address and **claim**, which moves
+   `revenue_changed` (run it again). On Postgres both requests take an advisory lock for that
+   day, so one waits for the other to commit. Users link a Solana address and **claim**, which moves
    their balance to the settlement queue (`GET /admin/settlement-queue`). A claim by a person
    with a banned session, device or Cumulus ID answers 409 `under_review` and queues nothing,
    even if the ban lands while the claim is in flight. A claim whose wallet was changed or
    removed (on any device of the same Cumulus ID) while it was in flight queues nothing and
    answers 409 `wallet_changed`; claim again to pay the current address.
+   **Settling:** read `GET /admin/settlement-queue?rows=1` (each wallet entry lists its rows as
+   `{ sid, day }`), send the payments, then `POST /admin/settlement/paid` with
+   `{ "payouts": [{ "sid": "...", "day": "YYYY-MM-DD" }] }` (up to 200 rows per call). Those rows
+   become `paid` and leave the queue. The call is safe to repeat; rows that are no longer queued
+   are reported in `skipped` with their status. Mark each batch before reading the queue again, or
+   the same rows will be paid twice.
 
 ### Revenue split (in `shared/economics.js`)
 
@@ -403,6 +425,7 @@ data in the shared Supabase project "Infinitum Corp" (schema `veil_vpn`, migrati
 - **Cron:** hourly purge of network tags older than 3 days, and of VPN leases that ended over a day ago.
 - **VPN keys:** one session holds at most `MAX_PEERS_PER_SESSION` (10) WireGuard keys; a new one replaces the
   one whose lease ends soonest. Disconnecting removes this device's key, not the 7-day set-ups made for others.
+  New keys sent at the same moment cannot pass the limit: the extra ones get 429 `peer_limit`, and a retry works.
 - **Migrations:** apply every file in `supabase/migrations/` that the database does not have yet (deploying
   does not). Without `20261210_veil_conn_modes.sql` Postgres refuses every connection that is not `proxy` or
   `wireguard`; without `20261211_veil_peer_leases.sql` the key limit and lease clean-up are off.
@@ -425,6 +448,15 @@ data in the shared Supabase project "Infinitum Corp" (schema `veil_vpn`, migrati
    in memory only. Add `ENABLE_VLESS=1`, `ENABLE_SHADOWSOCKS=1` and `ENABLE_WS=1` only for the
    censorship-resistant protocols (see above). Paste the JSON it prints into `control/nodes.json`
    or the Worker's `NODES` variable. Do not commit the VLESS id or the Shadowsocks password.
+   The browser proxy refuses connections to the node's own addresses except on ports 80 and 443,
+   so it cannot be used to reach the agent port from behind the firewall. If the node has a public
+   address that is not on a network interface but still reaches the node itself, list it in
+   `SELF_ADDRESSES` in `/etc/veil-node.env`. A control server self-hosted on the same machine must
+   be served on 443.
+   It also refuses a `CONNECT` target with no host (which would mean the node's own localhost) or a
+   port that is not a whole number.
+   Once it has refused a `CONNECT`, or the destination of a tunnel has closed, it drops the client's
+   connection after 5 seconds (`CLOSE_LINGER_MS`) even if the client never closes its side.
 3. **Extension stores:** zip `dist/extension` and submit to the Chrome Web Store and Edge
    Add-ons; zip the contents of `dist/firefox` and submit to Firefox Add-ons (AMO), which signs it.
    The add-on id is `veil@infinitum.vpn` in `scripts/build.mjs`; change it before the first upload.

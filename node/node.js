@@ -14,6 +14,7 @@ import https from 'node:https';
 import net from 'node:net';
 import dgram from 'node:dgram';
 import dns from 'node:dns/promises';
+import os from 'node:os';
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { timingSafeEqual } from 'node:crypto';
 import { sealXts, openXts } from '../third_party/inf512-v1/dist/index.js';
@@ -34,6 +35,7 @@ const AGENT_SECRET = env('AGENT_SECRET', '');
 const CAPACITY = Number(env('CAPACITY', 2000));            // concurrent tunnels at 100% load
 const PER_TOKEN = Number(env('MAX_CONNS_PER_TOKEN', 256));
 const IDLE_MS = Number(env('TUNNEL_IDLE_MS', 300_000));     // a tunnel with no traffic this long is closed
+const LINGER_MS = Number(env('CLOSE_LINGER_MS', 5000));    // how long a finished connection waits for the client to close
 const ALLOW_PRIVATE = env('ALLOW_PRIVATE', '') === '1';   // tests only
 const WG_IFACE = env('WG_IFACE', 'wg0');
 const AWG_IFACE = env('AWG_IFACE', 'awg0');   // AmneziaWG: peers in 10.70.0.0/16
@@ -102,11 +104,33 @@ const isPrivate = (ip) => {
   const l = ip.toLowerCase();
   return l === '::' || /^f[cd]/.test(l) || /^fe[89ab]/.test(l) || l.startsWith('ff');
 };
+// The node's own addresses are public, so isPrivate() lets them through. But a connection from the node
+// to itself goes over loopback, which the firewall accepts: a proxy user could reach the agent port
+// (meant for the control server only) and anything else listening on every interface. Only the ports
+// the whole internet may reach anyway are allowed. SELF_ADDRESSES names addresses of this node that
+// are not on an interface (comma list).
+const SELF_PORTS = new Set([80, 443]);
+const SELF_ADDRESSES = env('SELF_ADDRESSES', '').split(',').map((x) => x.trim()).filter(Boolean);
+// One spelling per address: IPv6 can be written many ways, and ::ffff:a.b.c.d is a.b.c.d.
+const addressKey = (ip) => {
+  const g = net.isIPv6(ip) && ipv6Groups(ip);
+  if (!g) return ip;
+  return g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff ? embeddedV4(g, 6) : g.join(':');
+};
+const isOwnAddress = (ip, interfaces = os.networkInterfaces()) => {
+  const key = addressKey(ip);
+  return [...SELF_ADDRESSES, ...Object.values(interfaces).flat().map((i) => i.address)].some((a) => addressKey(a) === key);
+};
+// The target of a CONNECT is split by hand, so it is checked here: net.connect() throws on a port that
+// is not a whole number (which would stop the node), and connects to localhost when given no address.
+const allowedPort = (port) => Number.isInteger(port) && port >= 1 && port <= 65535 && !BLOCKED_PORTS.has(port);
 async function resolveSafe(host, port) {
-  if (!port || port < 1 || port > 65535 || BLOCKED_PORTS.has(port)) throw new Error('blocked_port');
+  if (!allowedPort(port)) throw new Error('blocked_port');
   const h = host.replace(/^\[|\]$/g, '');
-  const ip = net.isIP(h) ? h : (await dns.lookup(h)).address;
-  if (!ALLOW_PRIVATE && isPrivate(ip)) throw new Error('blocked_destination');
+  // dns.lookup('') answers with no address instead of failing.
+  const ip = net.isIP(h) ? h : h && (await dns.lookup(h)).address;
+  if (!ip) throw new Error('blocked_destination');
+  if (!ALLOW_PRIVATE && (isPrivate(ip) || (!SELF_PORTS.has(port) && isOwnAddress(ip)))) throw new Error('blocked_destination');
   return ip;
 }
 
@@ -171,7 +195,7 @@ function torConnect(host, port) {
 // Destinations for Tor: names are passed to Tor unresolved; private IP literals are refused.
 function torTarget(host, port) {
   if (!TOR_SOCKS) throw new Error('tor_unavailable');
-  if (!port || port < 1 || port > 65535 || BLOCKED_PORTS.has(port)) throw new Error('blocked_port');
+  if (!allowedPort(port)) throw new Error('blocked_port');
   const h = host.replace(/^\[|\]$/g, '');
   if (!h || h.length > 255 || (net.isIP(h) && isPrivate(h) && !ALLOW_PRIVATE)) throw new Error('blocked_destination');
   return h;
@@ -182,8 +206,19 @@ const track = (token, conn) => {
   tunnels++; active.set(token, (active.get(token) || 0) + 1);
   conn.once('close', () => { tunnels--; const n = active.get(token) - 1; n > 0 ? active.set(token, n) : active.delete(token); });
 };
+// Call once nothing more will be sent to a client. The sockets of an HTTP server stay half-open after
+// end(): without this, a client that never closes its side keeps one for as long as it likes, with or
+// without a token, until the node has no file descriptors left.
+function release(sock) {
+  const drop = () => sock.destroy();
+  sock.setTimeout(IDLE_MS, drop);   // a client that stops reading never takes the last bytes
+  const wait = () => { const t = setTimeout(drop, LINGER_MS); sock.once('close', () => clearTimeout(t)); };
+  if (sock.writableFinished) wait(); else sock.once('finish', wait);
+}
+// A final answer to a CONNECT. resume() reads (and discards) what the client sends, so its own close is seen.
+const refuse = (sock, response) => { sock.resume(); sock.end(response); release(sock); };
 const TOO_MANY = 'HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n';
-const deny407 = (sock) => sock.end('HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="VEIL"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+const deny407 = (sock) => refuse(sock, 'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="VEIL"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
 
 // ---------- Xray (VLESS / Shadowsocks), optional ----------
 function splitHostPort(addr) {
@@ -267,17 +302,17 @@ const onConnect = async (req, client, head) => {
   const a = authorize(req);
   if (!a) return deny407(client);
   const { token } = a;
-  if ((active.get(token) || 0) >= PER_TOKEN) return client.end(TOO_MANY);
+  if ((active.get(token) || 0) >= PER_TOKEN) return refuse(client, TOO_MANY);
   // Counted from here, before any await: tunnels opened in parallel would otherwise all pass the
   // check above while each is still resolving its destination. The client's close releases it.
   track(token, client);
   const i = req.url.lastIndexOf(':');
   const host = req.url.slice(0, i), port = Number(req.url.slice(i + 1));
-  if (blockedHost(a, host)) return client.end(BLOCKED_RESPONSE);
+  if (blockedHost(a, host)) return refuse(client, BLOCKED_RESPONSE);
   if (a.tor) {
     let up;
     try { up = await torConnect(torTarget(host, port), port); }
-    catch (e) { return client.end(`HTTP/1.1 ${/^blocked_/.test(e.message) ? '403 Forbidden' : '502 Bad Gateway'}\r\nContent-Length: 0\r\n\r\n`); }
+    catch (e) { return refuse(client, `HTTP/1.1 ${/^blocked_/.test(e.message) ? '403 Forbidden' : '502 Bad Gateway'}\r\nContent-Length: 0\r\n\r\n`); }
     // The client may have gone while Tor was connecting; its 'close' has already fired.
     if (client.destroyed) return up.destroy();
     client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
@@ -286,12 +321,13 @@ const onConnect = async (req, client, head) => {
     // Both ends: destroying only the far one would leave the browser's side open, and counted, for ever.
     up.setTimeout(IDLE_MS, () => { up.destroy(); client.destroy(); });
     up.on('error', () => client.destroy());
+    up.on('close', () => release(client));
     client.on('close', () => up.destroy());
     return;
   }
   let ip;
-  try { ip = await resolveSafe(host, port); } catch { return client.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n'); }
-  if (a.geo && geo && geo.blocksIp(ip)) { blockedCount.add(`t:${a.sid}`); return client.end(BLOCKED_RESPONSE); }
+  try { ip = await resolveSafe(host, port); } catch { return refuse(client, 'HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n'); }
+  if (a.geo && geo && geo.blocksIp(ip)) { blockedCount.add(`t:${a.sid}`); return refuse(client, BLOCKED_RESPONSE); }
   if (client.destroyed) return;
   const upstream = net.connect(port, ip, () => {
     client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
@@ -300,6 +336,7 @@ const onConnect = async (req, client, head) => {
   });
   upstream.setTimeout(IDLE_MS, () => { upstream.destroy(); client.destroy(); });
   upstream.on('error', () => client.destroy());
+  upstream.on('close', () => release(client));
   client.on('close', () => upstream.destroy());
 };
 
@@ -590,5 +627,5 @@ export function start() {
     new Promise((r) => agentServer.listen(AGENT_PORT, AGENT_HOST, () => { console.log(`agent on ${AGENT_HOST}:${AGENT_PORT}${WG_DRY_RUN ? ' (wg dry-run)' : ''}`); r(agentServer); })),
   ]);
 }
-export { isPrivate };
+export { isPrivate, isOwnAddress };
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) start();

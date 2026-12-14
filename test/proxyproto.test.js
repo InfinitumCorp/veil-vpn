@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createControl } from '../control/core.js';
 import {
   DEFAULTS, XRAY_SHA256, XRAY_VERSION, PROXY_MODES, clientBundle, fragment, issues, materialize,
-  modesOf, realityKeyPair, responseKey, serverConfig, serviceBlocks, writeProvision, xrayAsset,
+  modesOf, realityKeyPair, responseKey, selfAddresses, serverConfig, serviceBlocks, writeProvision, xrayAsset,
 } from '../shared/proxyproto.js';
 
 const pub = Buffer.alloc(32, 4).toString('base64url');
@@ -195,4 +195,16 @@ test('control server accepts today\'s nodes and a bad vless block fails closed',
   const nodes = JSON.parse(readFileSync(new URL('../deploy/api/nodes.json', import.meta.url), 'utf8'));
   assert.doesNotThrow(() => createControl({ env, nodes, ads: [] }));
   assert.throws(() => createControl({ env, nodes: [{ id: 'bad', vless: { id: 'nope' } }], ads: [] }), /bad:.*UUID/);
+});
+
+test('the node\'s own addresses are blocked on every port but the web ports', () => {
+  const list = selfAddresses({ SELF_ADDRESSES: ' 192.0.32.10, ,2001:500:88::10' }, { eth0: [{ address: '192.0.32.11' }, { address: '192.0.32.10' }] });
+  assert.deepEqual(list, ['192.0.32.10', '2001:500:88::10', '192.0.32.11']);
+  const built = materialize({ shadowsocks: true, domain: 'vpn.example', selfAddresses: list });
+  assert.deepEqual(built.server.outbounds[0].settings.finalRules, [{ action: 'block', ip: list, port: '1-79,81-442,444-65535' }]);
+  assert.throws(() => materialize({ shadowsocks: true, domain: 'vpn.example', selfAddresses: ['node.example'] }), /SELF_ADDRESSES/);
+  // The resolver (on wg0) stays reachable for Xray itself, by a rule only its lookups match.
+  const onWg = materialize({ shadowsocks: true, domain: 'vpn.example', selfAddresses: ['10.66.0.1', '192.0.32.10'] }).server;
+  assert.deepEqual(onWg.outbounds[0].settings.finalRules[0].ip, ['192.0.32.10']);
+  assert.deepEqual(onWg.routing.rules[0], { type: 'field', inboundTag: [onWg.dns.tag], outboundTag: 'direct' });
 });

@@ -23,6 +23,11 @@ export function pgAdapter(exec, begin, schema) {
     all: async (s, ...v) => (await exec(toPg(s, schema), v)).rows,
     run: async (s, ...v) => ({ changes: (await exec(toPg(s, schema), v)).count }),
     tx: (fn) => begin((txExec) => fn(pgAdapter(txExec, (f) => f(txExec), schema))),
+    // Under READ COMMITTED a transaction does not stop another request from changing what it has read.
+    // These two serialise requests on `key`: lock() inside tx() holds it until that transaction ends, and
+    // locked() runs `fn` in such a transaction. Statements after the lock see what the holder committed.
+    lock: (key) => exec('SELECT pg_advisory_xact_lock(hashtext($1))', [`${schema || 'veil_vpn'}:${key}`]),
+    locked: (key, fn) => a.tx(async (t) => { await t.lock(key); return fn(t); }),
   };
   return a;
 }

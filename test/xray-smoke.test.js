@@ -5,7 +5,10 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import tls from 'node:tls';
 import net from 'node:net';
-import { spawn, execFileSync } from 'node:child_process';
+import http from 'node:http';
+import dgram from 'node:dgram';
+import { spawn, execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -140,4 +143,60 @@ test('traffic passes over VLESS Reality, Shadowsocks-2022 and WebSocket', { time
     s.on('error', reject);
   });
   assert.match(tlsReply, /^HTTP\/1\.1 407/);
+});
+
+// Loopback stands in for the node's own public address: allowPrivate lifts the private-range block,
+// so only the self rule is left to refuse it.
+test('a VLESS or Shadowsocks user cannot reach the node\'s own address except on the web ports', { timeout: 60_000, skip: SKIP }, async () => {
+  const web = http.createServer((q, r) => r.end('node-local listener'));
+  await new Promise((r) => web.listen(0, '127.0.0.1', r));
+  // Not execFileSync: the listener above runs in this process.
+  const fetchVia = (socks, host) => promisify(execFile)('curl', ['-fsS', '--noproxy', '', '--max-time', '3', '-x', `socks5h://127.0.0.1:${socks}`, `http://${host}:${web.address().port}/`])
+    .then((r) => r.stdout, () => 'refused');
+  const serve = async (label, ssPort, socksPort, selfAddresses) => {
+    const built = materialize({
+      shadowsocks: true, domain: 'vpn.veil-test.example', ssPort, listen: '127.0.0.1',
+      dns: 'localhost', allowPrivate: true, selfAddresses,
+    });
+    runXray(built.server, `${label}-server`);
+    await waitPort(ssPort);
+    const client = clientBundle({ id: label, ...built.publicNode }, 'shadowsocks', { address: '127.0.0.1', port: ssPort, socksPort });
+    runXray(client.xray, `${label}-client`);
+    await waitPort(socksPort);
+  };
+  try {
+    await serve('open', 19490, 19515, []);
+    await serve('self', 19491, 19516, ['127.0.0.1', '::1']);
+    for (const host of ['127.0.0.1', 'localhost']) {
+      assert.equal(await fetchVia(19515, host), 'node-local listener', `${host} without the rule`);
+      assert.equal(await fetchVia(19516, host), 'refused', `${host} with the rule`);
+    }
+  } finally {
+    web.close();
+  }
+});
+
+// The production rules block private ranges, and the node's resolver is on one.
+test('Xray\'s own lookups reach the node\'s private resolver', { timeout: 60_000, skip: SKIP }, async () => {
+  let queries = 0;
+  const resolver = dgram.createSocket('udp4');
+  resolver.on('message', () => { queries++; });
+  await new Promise((r) => resolver.bind(0, '127.0.0.1', r));
+  try {
+    const built = materialize({
+      shadowsocks: true, domain: 'vpn.veil-test.example', ssPort: 19492, listen: '127.0.0.1',
+      dns: '127.0.0.1', selfAddresses: ['127.0.0.1'],
+    });
+    built.server.dns.servers = [{ address: '127.0.0.1', port: resolver.address().port }]; // no root: not port 53
+    runXray(built.server, 'dns-server');
+    await waitPort(19492);
+    const client = clientBundle({ id: 'dns', ...built.publicNode }, 'shadowsocks', { address: '127.0.0.1', port: 19492, socksPort: 19517 });
+    runXray(client.xray, 'dns-client');
+    await waitPort(19517);
+    // The stub never answers, so the request itself fails; only the lookup matters.
+    await promisify(execFile)('curl', ['-s', '--noproxy', '', '--max-time', '3', '-x', 'socks5h://127.0.0.1:19517', 'http://lookup.veil-test.invalid/']).catch(() => {});
+    assert.ok(queries > 0, 'the resolver was never asked');
+  } finally {
+    resolver.close();
+  }
 });
