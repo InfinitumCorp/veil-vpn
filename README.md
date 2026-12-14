@@ -359,6 +359,9 @@ daily, deleted after 3 days. The app tells members why rewards are paused.
    falls back to a direct connection.
    In Firefox each proxied request also names no fallback, so a configured system proxy is not used
    in the node's place.
+   The extension answers a proxy password request only for a VEIL node it is using. Any other proxy
+   (your own, or a company one while VEIL is off) is never sent the node token, and the browser handles
+   its request as it would without the extension.
 5. **Rewards:** once a minute, if the user is active, the extension sends a heartbeat. The
    server credits 1 minute (0.1 $VEIL), at most once per 55 s, only while connected, up to
    240 minutes a day. No browsing data is involved.

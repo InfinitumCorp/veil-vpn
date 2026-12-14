@@ -206,7 +206,8 @@ async function connect(server, { reconnect = false } = {}) {
     const st = await settings();
     const r = await api('/v1/connect', { method: 'POST', body: { server, mode: 'proxy', tor: st.tor === true, block: st.block !== false, ...(st.geo === true && { geo: true }), pass: (await currentPass())?.pass } });
     if (await overtaken()) return get('session', 'conn');
-    await set('session', 'creds', { username: r.proxy.username, password: r.proxy.password });
+    await rememberNode(r.proxy);
+    await set('session', 'creds', { username: r.proxy.username, password: r.proxy.password, node: nodeAddress(r.proxy.host, r.proxy.port) });
     await applyProxy(r.proxy);
     const reached = await probe();
     if (await overtaken()) return get('session', 'conn');
@@ -244,14 +245,26 @@ function badge(on) {
 }
 
 // The node answers 407; supply the current token. Give up after two tries per request.
+// Only a VEIL node is answered. Any other proxy that asks (the person's own or a company one, used
+// while VEIL is off or for the direct requests) is left to the browser: it must never be sent the
+// token, and cancelling its request would stop it working while this extension is installed.
+const nodeAddress = (host, port) => `${String(host).replace(/^\[|\]$/g, '').toLowerCase()}:${Number(port)}`;
+// Nodes used since the browser started, so a late challenge from one of them asks nobody for a password.
+async function rememberNode({ host, port }) {
+  const known = (await get('session', 'nodes')) || [];
+  const node = nodeAddress(host, port);
+  if (!known.includes(node)) await set('session', 'nodes', [...known, node]);
+}
 const tries = new Map();
 async function proxyAuth(details) {
-  if (!details.isProxy) return {};
+  if (!details.isProxy || !details.challenger) return {};
+  const from = nodeAddress(details.challenger.host, details.challenger.port);
+  if (!((await get('session', 'nodes')) || []).includes(from)) return {};
   const n = (tries.get(details.requestId) || 0) + 1;
   tries.set(details.requestId, n);
   if (n > 2) { tries.delete(details.requestId); return { cancel: true }; }
   const c = await get('session', 'creds');
-  return c ? { authCredentials: c } : { cancel: true };
+  return c?.node === from ? { authCredentials: { username: c.username, password: c.password } } : { cancel: true };
 }
 if (FIREFOX) chrome.webRequest.onAuthRequired.addListener(proxyAuth, { urls: ['<all_urls>'] }, ['blocking']);
 else chrome.webRequest.onAuthRequired.addListener((d, done) => { proxyAuth(d).then(done); }, { urls: ['<all_urls>'] }, ['asyncBlocking']);
