@@ -80,18 +80,22 @@ export function nxdomain(msg) {
 // limit one tunnel client can flood the filter and use up the node's ports and memory for everyone.
 export const DNS_LIMITS = {
   perClient: 100,      // queries one tunnel address may have waiting, UDP and TCP together
+  // The same for queries from the filter's own address: Xray on the node asks for all its VLESS and
+  // Shadowsocks users from there. Below `total`, so tunnel clients keep the rest. A tunnel client
+  // cannot claim this address: Linux drops packets that arrive with a local source.
+  own: 500,
   total: 1000,         // the same for all clients
   tcpPerClient: 32,    // open DNS-over-TCP connections from one tunnel address
 };
 
-// Counts what each key holds. take() returns the function that gives the place back (safe to call
+// Counts what each key holds, up to limit(key). take() returns the function that gives the place back (safe to call
 // twice), or null when the key or the whole table is full.
-function slots(perKey, total = Infinity) {
+function slots(limit, total = Infinity) {
   const held = new Map();
   let all = 0;
   return (key) => {
     const n = held.get(key) || 0;
-    if (n >= perKey || all >= total) return null;
+    if (n >= limit(key) || all >= total) return null;
     held.set(key, n + 1); all++;
     let mine = true;
     return () => {
@@ -106,11 +110,11 @@ function slots(perKey, total = Infinity) {
 // DNS filter for tunnel clients. `allows(ip)` says whether that client turned blocking off.
 export function startDnsFilter({ listen, upstream, list, counter, allows, geoMatch, limits }) {
   const max = { ...DNS_LIMITS, ...limits };
-  const query = slots(max.perClient, max.total);
-  const connection = slots(max.tcpPerClient);
   const blockedName = (name, ip) => nameBlocked(list(), name, geoMatch ? (n) => geoMatch(n, ip) : undefined);
   const [lh, lp] = [listen.slice(0, listen.lastIndexOf(':')), Number(listen.slice(listen.lastIndexOf(':') + 1))];
   const [uh, up] = [upstream.slice(0, upstream.lastIndexOf(':')), Number(upstream.slice(upstream.lastIndexOf(':') + 1))];
+  const query = slots((ip) => (ip === lh ? max.own : max.perClient), max.total);
+  const connection = slots(() => max.tcpPerClient);
   const sock = dgram.createSocket('udp4');
   sock.on('message', (msg, rinfo) => {
     if (!rinfo.port) return;   // send() throws on port 0, and a tunnel client can forge it

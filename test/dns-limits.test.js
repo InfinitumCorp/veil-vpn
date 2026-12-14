@@ -47,6 +47,26 @@ test('dns filter (UDP): waiting queries are limited per client and in total, and
   }
 });
 
+test('dns filter: the node\'s own address (Xray, asking for all its users) has its own limit', async () => {
+  const waiting = [];
+  const upstream = await udp(19378, '127.0.0.1');
+  upstream.on('message', (msg) => waiting.push(msg));
+  const filter = await startDnsFilter({ ...options, listen: '127.0.0.1:19377', upstream: '127.0.0.1:19378', limits: { perClient: 3, own: 6, total: 8 } });
+  const node = await udp(0, '127.0.0.1'), client = await udp(0, '127.0.0.2');
+  const ask = (s, id) => s.send(query(id, `n${id}.example.org`), 19377, '127.0.0.1');
+  try {
+    for (let i = 0; i < 10; i++) ask(node, i);
+    await pause();
+    assert.equal(waiting.length, 6);
+    // It cannot take the whole table: a tunnel client still gets the places left under the total.
+    for (let i = 100; i < 110; i++) ask(client, i);
+    await pause();
+    assert.equal(waiting.length, 8);
+  } finally {
+    node.close(); client.close(); filter.close(); upstream.close();
+  }
+});
+
 test('dns filter (TCP): connections per client are limited, and the query limit spans connections', async () => {
   let opened = 0; const held = [];
   const upstream = net.createServer((s) => { opened++; held.push(s); s.on('error', () => {}); });
@@ -54,7 +74,8 @@ test('dns filter (TCP): connections per client are limited, and the query limit 
   const filter = await startDnsFilter({ ...options, listen: '127.0.0.1:19375', upstream: '127.0.0.1:19376', limits: { perClient: 3, tcpPerClient: 2 } });
   const clients = [];
   const connect = async () => {
-    const s = net.connect(19375, '127.0.0.1');
+    // From another address than the filter's own, as a tunnel client is.
+    const s = net.connect({ port: 19375, host: '127.0.0.1', localAddress: '127.0.0.2' });
     s.closedByFilter = false;
     s.on('error', () => {}); s.on('close', () => { s.closedByFilter = true; });
     clients.push(s);
