@@ -562,6 +562,12 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
           else await db.run('DELETE FROM wg_peers WHERE pubkey = ?', pub);
           throw e;
         }
+        // The key left another server, which still has it until its lease ends (7 days for a set-up file),
+        // and the table no longer says so: tell it now. Only for this session's own key, and only a server
+        // that answers, so moving off a dead one is not held up.
+        if (old && old.node !== n.id && old.sid === s.id && health.get(old.node)?.up) {
+          await agent(NODES.find((x) => x.id === old.node), 'POST', '/peers/remove', { publicKey: pub, ip: String(old.ip) }).catch(() => {});
+        }
         await live();
         const cfg = mode === 'amneziawg' ? n.awg : n.wg;
         const base = { address: `${ip}/32`, dns: cfg.dns || n.wg?.dns || '10.66.0.1', peerPublicKey: cfg.publicKey, endpoint: cfg.endpoint, allowedIps: '0.0.0.0/0, ::/0', keepalive: 25 };
