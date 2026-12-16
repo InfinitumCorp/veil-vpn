@@ -100,7 +100,8 @@ test('extension: Sign in / Create a Cumulus ID, then sign out', async () => {
   // and no error is left over the sign-in that worked.
   const ret = `https://infinitumveilvpn.app/app-signin/?to=ext&code=one-time-code&state=${s2}`;
   listeners.tabUpdated(2, { url: ret }); listeners.tabUpdated(2, { url: ret });
-  await new Promise((r) => setTimeout(r, 10));
+  // The trade seals what it stores, which can take a while on a busy machine; closing the tab is its last step.
+  for (let i = 0; i < 500 && !closed.includes(2); i++) await new Promise((r) => setTimeout(r, 10));
   assert.equal(calls.filter((c) => c === 'POST https://ru-mirror.test/api/id/token').length, 1);
   const acct = await handlers.account();
   assert.equal(acct.signedIn, true); assert.equal(acct.profile.email, 'alice@cumuluscloud.app');
