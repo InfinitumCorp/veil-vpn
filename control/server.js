@@ -5,7 +5,7 @@ import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { createControl, parseBody, CORS, HttpError } from './core.js';
+import { createControl, parseBody, CORS, HttpError, MAX_BODY_BYTES } from './core.js';
 import { forwardedIp } from '../shared/ip.js';
 
 const env = (k, d) => process.env[k] ?? d;
@@ -72,9 +72,18 @@ const send = (res, code, body) => {
   res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
   res.end(JSON.stringify(body));
 };
+// Past the limit the rest is read and thrown away, because closing the socket here would drop the 413
+// with it. An upload that goes on far beyond that is cut off.
+const MAX_DISCARD_BYTES = 1_048_576;
 const readText = (req) => new Promise((resolve, reject) => {
   let n = 0; const chunks = [];
-  req.on('data', (c) => { n += c.length; if (n > 16_384) { reject(new HttpError(413, 'body_too_large')); req.destroy(); } else chunks.push(c); });
+  req.on('data', (c) => {
+    n += c.length;
+    if (n <= MAX_BODY_BYTES) return void chunks.push(c);
+    chunks.length = 0;
+    reject(new HttpError(413, 'body_too_large'));
+    if (n > MAX_DISCARD_BYTES) req.destroy();
+  });
   req.on('end', () => resolve(Buffer.concat(chunks).toString()));
   req.on('error', reject);
 });
