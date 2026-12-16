@@ -242,6 +242,8 @@ On by default for everyone; Settings → "Block trackers" turns it off (the app 
   So that one client cannot use up the node's ports, one tunnel address may have at most 100 queries waiting
   for the resolver (1,000 for all clients together) and 32 DNS-over-TCP connections open (`DNS_LIMITS`).
   Queries over the limit are dropped (UDP) or the connection is closed (TCP).
+  A DNS-over-TCP client that does not take its replies is not read from until it does, and is closed after
+  10 s without traffic, so unread replies cannot pile up in the node's memory.
   Xray's lookups for all VLESS and Shadowsocks users come from the node's own address, which may have 500
   waiting; the rest of the 1,000 stays free for tunnel clients.
 - **Browsers (proxy):** the node refuses connections to listed hosts with `403` and `X-Veil-Blocked: tracker`.
