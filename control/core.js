@@ -150,8 +150,25 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     const s = await db.get('SELECT id, key_hash, wallet, wallet_tag, device_hash, account, premium_until FROM sessions WHERE id = ?', m[1]);
     if (!s || !sameSecret(s.key_hash, hash(m[2]))) fail(401, 'unauthorized');
     if (CID_REQUIRED && !s.account) fail(401, 'sign_in_required');
+    await upgradeWallet(db, s);
     await fraud.observe(db, req, s);
     return s;
+  }
+  // A wallet linked before the wallet_tag column existed has no tag, so the per-wallet limits do not see
+  // it; one linked before a master key was set is still plain text. Both are rewritten the first time
+  // the session is used. `s` is updated to match what is stored.
+  async function upgradeWallet(db, s) {
+    if (!s.wallet) return;
+    const sealed = atrest.isEnvelope(s.wallet);
+    const current = s.wallet_tag != null && (sealed || !atrest.masterConfigured);
+    if (current || (sealed && !atrest.masterConfigured)) return;   // an envelope cannot be opened without the key
+    let address;
+    try { address = atrest.openWallet(s.id, s.wallet); }
+    catch { log.error(`wallet for session ${s.id} could not be decrypted`); return; }
+    const wallet = atrest.sealWallet(s.id, address), tag = atrest.walletTag(address);
+    // Only if the wallet is still the one read above: another device may have just changed it.
+    const w = await db.run('UPDATE sessions SET wallet = ?, wallet_tag = ? WHERE id = ? AND wallet = ?', wallet, tag, s.id, s.wallet);
+    if (Number(w.changes) > 0) Object.assign(s, { wallet, wallet_tag: tag });
   }
   // Until when this CID has VEIL Premium (ms since epoch), asked of the billing hub with the same
   // CID token. 0: no Premium. null: the hub gave no answer, which is not the same as "cancelled".
