@@ -66,6 +66,8 @@ or a LAN address. The local node blocks private addresses unless `ALLOW_PRIVATE=
   `127.0.0.1:9102`; strongSwan's updown script and OpenVPN's client-connect script report which
   tunnel address a login got, so Tor over VPN and tracker blocking follow the user on every protocol.
   An expired login is refused at the next connection; a session that is already up is not cut.
+  Disconnecting, or connecting to another server or protocol, ends the app's login lease on the
+  server it leaves (if that server answers); set-ups for other devices are kept.
 - **Other devices** (Settings): the app and the extension can produce a WireGuard `.conf` (the key
   pair is made on the device with WebCrypto X25519; only the public key is sent), an OpenVPN
   `.ovpn` with a login, or IKEv2 details. Set-ups last 7 days and earn nothing. Disconnecting in

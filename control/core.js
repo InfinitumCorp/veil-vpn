@@ -283,6 +283,12 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
     user: `v${hash(`acct:${s.id}`).slice(0, 15)}`,
     pass: createHmac('sha256', TOKEN_SECRET).update(`acct|${s.id}|${n.id}`).digest('base64url').slice(0, 24),
   });
+  const LOGIN_MODES = ['ikev2', 'openvpn'];
+  // Ends this session's 15-minute login lease on a node; a 7-day set-up made there stays.
+  async function dropLogin(s, nodeId) {
+    const n = NODES.find((x) => x.id === nodeId);
+    if (n) await agent(n, 'POST', '/accounts/remove', { user: account(s, n).user }).catch(() => {});
+  }
   // OpenVPN client profile (OpenVPN Connect, Tunnelblick, openvpn 2.5+). UDP first, TCP as fallback.
   const ovpnProfile = (n) => {
     const o = n.openvpn;
@@ -516,8 +522,14 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       // Recorded only once the server has accepted the device: a failed connect must not
       // leave a "live" connection behind that heartbeats could earn on.
       const live = async () => {
-        if (!manual) await db.run(`INSERT INTO conns (sid, node, mode, exp) VALUES (?, ?, ?, ?)
+        if (manual) return;
+        const was = await db.get('SELECT node, mode, exp FROM conns WHERE sid = ?', s.id);
+        await db.run(`INSERT INTO conns (sid, node, mode, exp) VALUES (?, ?, ?, ?)
           ON CONFLICT (sid) DO UPDATE SET node = excluded.node, mode = excluded.mode, exp = excluded.exp`, s.id, n.id, mode, exp);
+        // An IKEv2 / OpenVPN login left behind (another server, or another protocol) stays good until its
+        // lease ends, and disconnect only knows the latest connection: end it now. Only on a server that answers.
+        const kept = was?.node === n.id && LOGIN_MODES.includes(mode);
+        if (was && LOGIN_MODES.includes(was.mode) && !kept && num(was.exp) > Date.now() && health.get(was.node)?.up) await dropLogin(s, was.node);
       };
 
       if (PROXY_MODES.includes(mode)) {
@@ -525,7 +537,7 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
         await live();
         return { mode, server: publicNode(n), exp, tor: false, block: true, manual, [responseKey(mode)]: bundle };
       }
-      if (mode === 'ikev2' || mode === 'openvpn') {
+      if (LOGIN_MODES.includes(mode)) {
         const acct = account(s, n);
         await agent(n, 'POST', '/accounts', { ...acct, exp, tor, block, manual, protocol: mode, ...(geo && { geo: true }) });
         await live();
@@ -585,8 +597,7 @@ export function createControl({ env, nodes, ads, fetchFn = fetch, log = console 
       const c = await db.get('SELECT node, mode FROM conns WHERE sid = ?', s.id);
       await db.run('DELETE FROM conns WHERE sid = ?', s.id);
       // IKEv2 / OpenVPN: this device's login lease ends on that node (set-ups for other devices keep their 7 days).
-      const cn = c && (c.mode === 'ikev2' || c.mode === 'openvpn') && NODES.find((x) => x.id === c.node);
-      if (cn) await agent(cn, 'POST', '/accounts/remove', { user: account(s, cn).user }).catch(() => {});
+      if (c && LOGIN_MODES.includes(c.mode)) await dropLogin(s, c.node);
       // The same goes for WireGuard: only this device's own keys, not the set-up files made for others.
       const ownOnly = (await hasLeases(db)) ? ' AND manual = 0' : '';
       for (const p of await db.all(`SELECT pubkey, node, ip FROM wg_peers WHERE sid = ?${ownOnly}`, s.id)) await dropPeer(db, p);
