@@ -46,8 +46,9 @@ The Android app already wraps its WireGuard private key with an Android Keystore
 
 Reads accept both forms forever: a stored value starting with the INF5 magic decodes as an envelope,
 anything else passes through as legacy plaintext. Writes always produce envelopes when a master key
-is configured, so pre-existing rows convert lazily as members touch them (save a wallet, claim a
-payout) and instantly for whole-file stores (the node accounts file is rewritten on load). No
+is configured, so pre-existing rows convert lazily as members touch them: a session's wallet that is
+still plain text, or has no `wallet_tag` yet, is rewritten on that session's next signed request, and
+whole-file stores convert instantly (the node accounts file is rewritten on load). No
 batch migration job is required; there is nothing to run during deploy besides the schema migration
 (`supabase/migrations/20261206_veil_inf512_wallet_tag.sql`; SQLite columns ALTER themselves on boot).
 

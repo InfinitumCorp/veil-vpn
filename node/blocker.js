@@ -166,6 +166,9 @@ export function startDnsFilter({ listen, upstream, list, counter, allows, geoMat
           if (ub.length >= 2 && ub.length >= 2 + ub.readUInt16BE(0)) { c.write(ub.subarray(0, 2 + ub.readUInt16BE(0))); up.end(); }
         });
       }
+      // Replies the client has not taken stay in the node's memory. Until it takes them, read nothing
+      // more from it; a client that never does runs into the idle timeout.
+      if (c.writableNeedDrain) { c.pause(); c.once('drain', () => c.resume()); }
     });
   });
   const uport = up;

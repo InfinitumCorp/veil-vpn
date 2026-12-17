@@ -41,3 +41,34 @@ test('dns filter (TCP): empty frames open no upstream connection; too many at on
     filter.close(); for (const s of held) s.destroy(); upstream.close(); udpUp.close();
   }
 });
+
+// Replies the client has not taken are held in the node's memory, so while they pile up the filter
+// has to stop reading further queries.
+test('dns filter (TCP): a client that does not read its replies is not read from either; none are lost', async () => {
+  const counter = createCounter();
+  const filter = await startDnsFilter({ listen: '127.0.0.1:19365', upstream: '127.0.0.1:19366', list: () => new Set(['ads.example']), counter, allows: () => false });
+  const name = `${Array(3).fill('a'.repeat(63)).join('.')}.ads.example`;   // a long name: long replies
+  const one = framed(query(7, name));
+  const perWrite = 4000, writes = 40, sent = perWrite * writes;            // about 40 MB each way
+  const s = net.connect(19365, '127.0.0.1');
+  try {
+    await new Promise((r, j) => { s.once('connect', r); s.once('error', j); });
+    const block = Buffer.concat(Array(perWrite).fill(one));
+    for (let i = 0; i < writes; i++) s.write(block);                        // and nothing is read yet
+    await new Promise((r) => setTimeout(r, 1500));
+    const answered = counter.total();
+    assert.ok(answered < sent / 2, `answered ${answered} of ${sent} while the client read nothing`);
+
+    // Once the client reads, the rest is answered: an NXDOMAIN reply here is as long as its query.
+    let got = 0;
+    await new Promise((resolve, reject) => {
+      s.on('data', (d) => { got += d.length; if (got >= sent * one.length) resolve(); });
+      s.on('close', () => reject(new Error(`closed after ${got} bytes`)));
+      s.on('error', reject);
+    });
+    assert.equal(got, sent * one.length);
+    assert.equal(counter.total(), sent);
+  } finally {
+    s.destroy(); filter.close();
+  }
+});

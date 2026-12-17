@@ -66,14 +66,17 @@ or a LAN address. The local node blocks private addresses unless `ALLOW_PRIVATE=
   `127.0.0.1:9102`; strongSwan's updown script and OpenVPN's client-connect script report which
   tunnel address a login got, so Tor over VPN and tracker blocking follow the user on every protocol.
   An expired login is refused at the next connection; a session that is already up is not cut.
+  Disconnecting, or connecting to another server or protocol, ends the app's login lease on the
+  server it leaves (if that server answers); set-ups for other devices are kept.
 - **Other devices** (Settings): the app and the extension can produce a WireGuard `.conf` (the key
   pair is made on the device with WebCrypto X25519; only the public key is sent), an OpenVPN
   `.ovpn` with a login, or IKEv2 details. Set-ups last 7 days and earn nothing. Disconnecting in
-  the app also removes WireGuard set-ups made from the same session.
+  the app removes only this device's own key; set-ups made for other devices keep their 7 days.
 - **WireGuard / AmneziaWG leases:** the node removes a peer 30 minutes (`PEER_GRACE_MS`) after its
   lease ends: 15 minutes for the app, 7 days for a set-up file. `PEERS_FILE` (set by `provision.sh`)
   keeps the leases across an agent restart. Existing servers need the new node code, and that
-  variable in `/etc/veil-node.env`.
+  variable in `/etc/veil-node.env`. When a session moves its key to another server, the control
+  server tells the one it left to remove it at once, if that server is up.
 - **Agent relay** (`/agent/<node id>/<path>` on the Worker): for an operator who cannot reach a
   node's agent port. Send `AGENT_SECRET`, or a `PUBLIC_AGENT` secret of 24+ characters, as
   `Authorization: Bearer …` or `?public=…`.
@@ -242,6 +245,8 @@ On by default for everyone; Settings → "Block trackers" turns it off (the app 
   So that one client cannot use up the node's ports, one tunnel address may have at most 100 queries waiting
   for the resolver (1,000 for all clients together) and 32 DNS-over-TCP connections open (`DNS_LIMITS`).
   Queries over the limit are dropped (UDP) or the connection is closed (TCP).
+  A DNS-over-TCP client that does not take its replies is not read from until it does, and is closed after
+  10 s without traffic, so unread replies cannot pile up in the node's memory.
   Xray's lookups for all VLESS and Shadowsocks users come from the node's own address, which may have 500
   waiting; the rest of the 1,000 stays free for tunnel clients.
 - **Browsers (proxy):** the node refuses connections to listed hosts with `403` and `X-Veil-Blocked: tracker`.
