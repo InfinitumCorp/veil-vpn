@@ -130,7 +130,13 @@ export function startDnsFilter({ listen, upstream, list, counter, allows, geoMat
     let open = true;
     const done = () => { if (open) { open = false; clearTimeout(t); release(); fwd.close(); } };  // close() twice throws
     const t = setTimeout(done, 4000);
-    fwd.on('message', (reply) => { if (open) { done(); sock.send(reply, rinfo.port, rinfo.address); } });
+    fwd.on('message', (reply, from) => {
+      // Only the resolver's answer to this very query counts: a forged packet to the forward socket's port
+      // must not reach the client (same source port and address as the resolver, same id, response bit set).
+      if (!open || from.port !== up || (net.isIP(uh) && from.address !== uh)) return;
+      if (reply.length < 12 || !(reply[2] & 0x80) || reply[0] !== msg[0] || reply[1] !== msg[1]) return;
+      done(); sock.send(reply, rinfo.port, rinfo.address);
+    });
     fwd.on('error', done);
     fwd.send(msg, up, uh);
   });

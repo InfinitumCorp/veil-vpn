@@ -37,7 +37,7 @@ test('dns filter (UDP): waiting queries are limited per client and in total, and
     await pause();
     assert.equal(waiting.length, 5);
     // Answers free the places.
-    for (const { msg, from } of waiting.splice(0)) upstream.send(msg, from.port, from.address);
+    for (const { msg, from } of waiting.splice(0)) upstream.send(Buffer.concat([Buffer.from([msg[0], msg[1], msg[2] | 0x80]), msg.subarray(3)]), from.port, from.address);   // a real response has the QR bit
     await pause();
     for (let i = 200; i < 210; i++) ask(a, i);
     await pause();
