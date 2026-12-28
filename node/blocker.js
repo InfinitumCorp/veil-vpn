@@ -118,6 +118,7 @@ export function startDnsFilter({ listen, upstream, list, counter, allows, geoMat
   const sock = dgram.createSocket('udp4');
   sock.on('message', (msg, rinfo) => {
     if (!rinfo.port) return;   // send() throws on port 0, and a tunnel client can forge it
+    if (msg.length > 2 && msg[2] & 0x80) return;   // a response, not a query: answering it could ping-pong between two filters
     const name = queryName(msg);
     if (name && !allows(rinfo.address) && blockedName(name, rinfo.address)) {
       counter.add(rinfo.address);
@@ -150,7 +151,7 @@ export function startDnsFilter({ listen, upstream, list, counter, allows, geoMat
       buf = Buffer.concat([buf, d]);
       while (buf.length >= 2 && buf.length >= 2 + buf.readUInt16BE(0)) {
         const msg = buf.subarray(2, 2 + buf.readUInt16BE(0)); buf = buf.subarray(2 + msg.length);
-        if (msg.length < 12) continue;
+        if (msg.length < 12 || msg[2] & 0x80) continue;   // too short, or a response rather than a query
         if (inflight >= TCP_INFLIGHT) { c.destroy(); return; }
         const name = queryName(msg);
         if (name && !allows(ip) && blockedName(name, ip)) { counter.add(ip); c.write(framed(nxdomain(msg))); continue; }
