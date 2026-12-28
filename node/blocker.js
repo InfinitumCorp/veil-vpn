@@ -118,7 +118,8 @@ export function startDnsFilter({ listen, upstream, list, counter, allows, geoMat
   const sock = dgram.createSocket('udp4');
   sock.on('message', (msg, rinfo) => {
     if (!rinfo.port) return;   // send() throws on port 0, and a tunnel client can forge it
-    if (msg.length > 2 && msg[2] & 0x80) return;   // a response, not a query: answering it could ping-pong between two filters
+    if (msg.length < 12) return;   // too short to be DNS: not worth a socket and a slot at the resolver (TCP does the same)
+    if (msg[2] & 0x80) return;   // a response, not a query: answering it could ping-pong between two filters
     const name = queryName(msg);
     if (name && !allows(rinfo.address) && blockedName(name, rinfo.address)) {
       counter.add(rinfo.address);
