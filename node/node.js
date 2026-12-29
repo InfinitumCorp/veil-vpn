@@ -554,6 +554,7 @@ const agentHandler = async (req, res) => {
   const raw = await readBody(req, res, 4096);
   if (raw === null) return;
   let body = {}; try { body = raw ? JSON.parse(raw) : {}; } catch { /* bad input: handlers answer bad_input */ }
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) body = {};   // `null`, a number or a list is bad input too, not a crash
   try {
     if (req.method === 'GET' && req.url === '/health') {
       const services = await xrayServices();
