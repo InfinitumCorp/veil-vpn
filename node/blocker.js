@@ -171,7 +171,12 @@ export function startDnsFilter({ listen, upstream, list, counter, allows, geoMat
         up.on('error', () => {});
         up.on('data', (x) => {
           ub = Buffer.concat([ub, x]);
-          if (ub.length >= 2 && ub.length >= 2 + ub.readUInt16BE(0)) { c.write(ub.subarray(0, 2 + ub.readUInt16BE(0))); up.end(); }
+          if (ub.length >= 2 && ub.length >= 2 + ub.readUInt16BE(0)) {
+            // Same rule as UDP: only a response carrying this query's id goes back to the client.
+            const reply = ub.subarray(2, 2 + ub.readUInt16BE(0));
+            if (reply.length >= 12 && (reply[2] & 0x80) && reply[0] === msg[0] && reply[1] === msg[1]) c.write(ub.subarray(0, 2 + reply.length));
+            up.end();
+          }
         });
       }
       // Replies the client has not taken stay in the node's memory. Until it takes them, read nothing
