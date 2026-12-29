@@ -450,9 +450,24 @@ const applyTunnel = (ip, a) => {
 };
 const sameText = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && timingSafeEqual(x, y); };
 
+// Reads a request body up to `max` characters. Past that it answers 413 and returns null, so the caller
+// stops: destroying the request alone left the handler waiting for an 'end' that never came.
+const readBody = (req, res, max) => new Promise((resolve) => {
+  let s = '', over = false;
+  req.on('data', (c) => {
+    if (over) return;
+    s += c;
+    if (s.length > max) { over = true; res.writeHead(413, { 'content-length': 0, connection: 'close' }); res.end(); resolve(null); }
+  });
+  req.on('end', () => { if (!over) resolve(s); });
+  req.on('error', () => { if (!over) { over = true; resolve(null); } });
+  req.on('close', () => { if (!over) { over = true; resolve(null); } });
+});
+
 // Local hook API for the VPN daemons. Listens on 127.0.0.1 only and never sees traffic.
 const hookHandler = async (req, res) => {
-  const text = await new Promise((r) => { let s = ''; req.on('data', (c) => { s += c; if (s.length > 1024) req.destroy(); }); req.on('end', () => r(s)); });
+  const text = await readBody(req, res, 1024);
+  if (text === null) return;
   // OpenVPN auth-user-pass-verify (via-file): "username\npassword\n".
   if (req.method === 'POST' && req.url === '/auth') {
     const [user = '', pass = ''] = text.split(/\r?\n/);
@@ -536,7 +551,9 @@ setInterval(expirePeers, 60_000).unref();
 const agentJson = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
 const agentHandler = async (req, res) => {
   if (!sameText(req.headers.authorization || '', `Bearer ${AGENT_SECRET}`)) return agentJson(res, 401, { error: 'unauthorized' });
-  const body = await new Promise((r) => { let s = ''; req.on('data', (c) => { s += c; if (s.length > 4096) req.destroy(); }); req.on('end', () => { try { r(s ? JSON.parse(s) : {}); } catch { r({}); } }); });
+  const raw = await readBody(req, res, 4096);
+  if (raw === null) return;
+  let body = {}; try { body = raw ? JSON.parse(raw) : {}; } catch { /* bad input: handlers answer bad_input */ }
   try {
     if (req.method === 'GET' && req.url === '/health') {
       const services = await xrayServices();
