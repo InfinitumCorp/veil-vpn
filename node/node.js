@@ -564,6 +564,8 @@ const agentHandler = async (req, res) => {
     }
     if (req.method === 'POST' && req.url === '/peers') {
       if (!KEY_RE.test(body.publicKey || '') || !IP_RE.test(body.ip || '')) return agentJson(res, 400, { error: 'bad_input' });
+      // An absent exp is an older control server (no expiry); a present but malformed one must not silently become a peer that never expires.
+      if (body.exp !== undefined && !(Number.isFinite(body.exp) && body.exp >= 0)) return agentJson(res, 400, { error: 'bad_input' });
       if (body.tor === true && !TOR_SOCKS) return agentJson(res, 400, { error: 'tor_unavailable' });
       const [iface, tool] = peerIface(body.ip);
       await run(['set', iface, 'peer', body.publicKey, 'allowed-ips', `${body.ip}/32`], tool);
