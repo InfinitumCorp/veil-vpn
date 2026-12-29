@@ -54,6 +54,8 @@ export function createCounter() {
 // The question name of a DNS query, or null if the packet is malformed.
 export function queryName(msg) {
   if (msg.length < 17) return null;
+  if (msg[2] & 0x78) return null;                     // only standard queries (opcode 0) are blocked; NXDOMAIN to NOTIFY/UPDATE would be wrong
+  if (msg.readUInt16BE(4) !== 1) return null;         // the NXDOMAIN carries exactly one question
   const labels = []; let i = 12;
   while (i < msg.length) {
     const len = msg[i];
