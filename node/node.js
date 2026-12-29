@@ -648,6 +648,8 @@ export function start() {
   for (const srv of [agentServer]) { srv.headersTimeout = 10_000; srv.requestTimeout = 15_000; }
   const hook = http.createServer(hookHandler);
   hook.headersTimeout = 10_000; hook.requestTimeout = 15_000;
+  // Only the control server and the local hook talk to these; cap sockets and header count so a flood can't exhaust fds.
+  for (const srv of [agentServer, hook]) { srv.maxConnections = 256; srv.maxHeadersCount = 50; }
   return Promise.all([
     new Promise((r) => hook.listen(HOOK_PORT, '127.0.0.1', () => r(hook))),
     new Promise((r) => proxy.listen(PROXY_PORT, () => { console.log(`node ${NODE_ID} proxy on :${PROXY_PORT} (${tls ? 'https' : 'http'})`); r(proxy); })),
