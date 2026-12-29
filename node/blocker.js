@@ -54,10 +54,12 @@ export function createCounter() {
 // The question name of a DNS query, or null if the packet is malformed.
 export function queryName(msg) {
   if (msg.length < 17) return null;
+  if (msg[2] & 0x78) return null;                     // only standard queries (opcode 0) are blocked; NXDOMAIN to NOTIFY/UPDATE would be wrong
+  if (msg.readUInt16BE(4) !== 1) return null;         // the NXDOMAIN carries exactly one question
   const labels = []; let i = 12;
   while (i < msg.length) {
     const len = msg[i];
-    if (len === 0) return labels.join('.');
+    if (len === 0) return i + 5 <= msg.length ? labels.join('.') : null;   // QTYPE and QCLASS must follow, or the reply would be a malformed NXDOMAIN
     if (len > 63 || i + 1 + len > msg.length) return null;
     labels.push(msg.subarray(i + 1, i + 1 + len).toString('latin1'));
     i += 1 + len;
@@ -118,6 +120,8 @@ export function startDnsFilter({ listen, upstream, list, counter, allows, geoMat
   const sock = dgram.createSocket('udp4');
   sock.on('message', (msg, rinfo) => {
     if (!rinfo.port) return;   // send() throws on port 0, and a tunnel client can forge it
+    if (msg.length < 12) return;   // too short to be DNS: not worth a socket and a slot at the resolver (TCP does the same)
+    if (msg[2] & 0x80) return;   // a response, not a query: answering it could ping-pong between two filters
     const name = queryName(msg);
     if (name && !allows(rinfo.address) && blockedName(name, rinfo.address)) {
       counter.add(rinfo.address);
@@ -129,7 +133,13 @@ export function startDnsFilter({ listen, upstream, list, counter, allows, geoMat
     let open = true;
     const done = () => { if (open) { open = false; clearTimeout(t); release(); fwd.close(); } };  // close() twice throws
     const t = setTimeout(done, 4000);
-    fwd.on('message', (reply) => { if (open) { done(); sock.send(reply, rinfo.port, rinfo.address); } });
+    fwd.on('message', (reply, from) => {
+      // Only the resolver's answer to this very query counts: a forged packet to the forward socket's port
+      // must not reach the client (same source port and address as the resolver, same id, response bit set).
+      if (!open || from.port !== up || (net.isIP(uh) && from.address !== uh)) return;
+      if (reply.length < 12 || !(reply[2] & 0x80) || reply[0] !== msg[0] || reply[1] !== msg[1]) return;
+      done(); sock.send(reply, rinfo.port, rinfo.address);
+    });
     fwd.on('error', done);
     fwd.send(msg, up, uh);
   });
@@ -150,7 +160,7 @@ export function startDnsFilter({ listen, upstream, list, counter, allows, geoMat
       buf = Buffer.concat([buf, d]);
       while (buf.length >= 2 && buf.length >= 2 + buf.readUInt16BE(0)) {
         const msg = buf.subarray(2, 2 + buf.readUInt16BE(0)); buf = buf.subarray(2 + msg.length);
-        if (msg.length < 12) continue;
+        if (msg.length < 12 || msg[2] & 0x80) continue;   // too short, or a response rather than a query
         if (inflight >= TCP_INFLIGHT) { c.destroy(); return; }
         const name = queryName(msg);
         if (name && !allows(ip) && blockedName(name, ip)) { counter.add(ip); c.write(framed(nxdomain(msg))); continue; }
@@ -163,7 +173,12 @@ export function startDnsFilter({ listen, upstream, list, counter, allows, geoMat
         up.on('error', () => {});
         up.on('data', (x) => {
           ub = Buffer.concat([ub, x]);
-          if (ub.length >= 2 && ub.length >= 2 + ub.readUInt16BE(0)) { c.write(ub.subarray(0, 2 + ub.readUInt16BE(0))); up.end(); }
+          if (ub.length >= 2 && ub.length >= 2 + ub.readUInt16BE(0)) {
+            // Same rule as UDP: only a response carrying this query's id goes back to the client.
+            const reply = ub.subarray(2, 2 + ub.readUInt16BE(0));
+            if (reply.length >= 12 && (reply[2] & 0x80) && reply[0] === msg[0] && reply[1] === msg[1]) c.write(ub.subarray(0, 2 + reply.length));
+            up.end();
+          }
         });
       }
       // Replies the client has not taken stay in the node's memory. Until it takes them, read nothing

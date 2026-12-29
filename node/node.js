@@ -385,7 +385,7 @@ const PASS_RE = /^[A-Za-z0-9_-]{24}$/;
 const TUN_RE = /^10\.(66|67|68|69|70)\.\d{1,3}\.\d{1,3}$/;
 const accounts = new Map();   // user -> { pass, live, manual, tor, block }
 const bound = new Map();      // tunnel IP -> user (IKEv2 / OpenVPN clients that are up now)
-const validAcct = (a, now = Date.now()) => !!a && Math.max(a.live, a.manual) > now;
+const validAcct = (a, now = Date.now()) => !!a && typeof a.pass === 'string' && PASS_RE.test(a.pass) && Math.max(a.live, a.manual) > now;
 // The accounts file: either one inf512-v1 XTS+HMAC envelope (base64) holding the JSON, or —
 // written before a master key was configured — legacy plaintext JSON. Both read back fine.
 const loadAccountsFile = () => {
@@ -450,9 +450,24 @@ const applyTunnel = (ip, a) => {
 };
 const sameText = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && timingSafeEqual(x, y); };
 
+// Reads a request body up to `max` characters. Past that it answers 413 and returns null, so the caller
+// stops: destroying the request alone left the handler waiting for an 'end' that never came.
+const readBody = (req, res, max) => new Promise((resolve) => {
+  let s = '', over = false;
+  req.on('data', (c) => {
+    if (over) return;
+    s += c;
+    if (s.length > max) { over = true; res.writeHead(413, { 'content-length': 0, connection: 'close' }); res.end(); resolve(null); }
+  });
+  req.on('end', () => { if (!over) resolve(s); });
+  req.on('error', () => { if (!over) { over = true; resolve(null); } });
+  req.on('close', () => { if (!over) { over = true; resolve(null); } });
+});
+
 // Local hook API for the VPN daemons. Listens on 127.0.0.1 only and never sees traffic.
 const hookHandler = async (req, res) => {
-  const text = await new Promise((r) => { let s = ''; req.on('data', (c) => { s += c; if (s.length > 1024) req.destroy(); }); req.on('end', () => r(s)); });
+  const text = await readBody(req, res, 1024);
+  if (text === null) return;
   // OpenVPN auth-user-pass-verify (via-file): "username\npassword\n".
   if (req.method === 'POST' && req.url === '/auth') {
     const [user = '', pass = ''] = text.split(/\r?\n/);
@@ -487,6 +502,8 @@ const nft = (op, ip) => new Promise((resolve) => {
   if (NFT_DRY_RUN) { console.log('[dry-run] nft', args.join(' ')); return resolve(); }
   execFile('nft', args, { timeout: 5000 }, () => resolve());     // deleting a missing element is fine
 });
+const MAX_LEASE_MS = 366 * 86_400_000;   // no lease or login runs longer than a year; a huge exp would be a key that never expires
+const validExp = (e) => Number.isFinite(e) && e >= 0 && e <= Date.now() + MAX_LEASE_MS;
 const KEY_RE = /^[A-Za-z0-9+/]{43}=$/;
 const IP_RE = /^10\.(66|70)\.\d{1,3}\.\d{1,3}$/;
 // WireGuard / AmneziaWG peers added by the control server, each until its lease runs out: 15 minutes
@@ -536,7 +553,12 @@ setInterval(expirePeers, 60_000).unref();
 const agentJson = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
 const agentHandler = async (req, res) => {
   if (!sameText(req.headers.authorization || '', `Bearer ${AGENT_SECRET}`)) return agentJson(res, 401, { error: 'unauthorized' });
-  const body = await new Promise((r) => { let s = ''; req.on('data', (c) => { s += c; if (s.length > 4096) req.destroy(); }); req.on('end', () => { try { r(s ? JSON.parse(s) : {}); } catch { r({}); } }); });
+  const raw = await readBody(req, res, 4096);
+  if (raw === null) return;
+  let body = {}; try { body = raw ? JSON.parse(raw) : {}; } catch { /* bad input: handlers answer bad_input */ }
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) body = {};   // `null`, a number or a list is bad input too, not a crash
+  // A regex coerces ['10.66.0.2'] to a matching string; the handlers then break on the array. Only strings are identifiers.
+  for (const k of ['publicKey', 'ip', 'user', 'pass']) if (k in body && typeof body[k] !== 'string') body[k] = '';
   try {
     if (req.method === 'GET' && req.url === '/health') {
       const services = await xrayServices();
@@ -546,6 +568,8 @@ const agentHandler = async (req, res) => {
     }
     if (req.method === 'POST' && req.url === '/peers') {
       if (!KEY_RE.test(body.publicKey || '') || !IP_RE.test(body.ip || '')) return agentJson(res, 400, { error: 'bad_input' });
+      // An absent exp is an older control server (no expiry); a present but malformed one must not silently become a peer that never expires.
+      if (body.exp !== undefined && !validExp(body.exp)) return agentJson(res, 400, { error: 'bad_input' });
       if (body.tor === true && !TOR_SOCKS) return agentJson(res, 400, { error: 'tor_unavailable' });
       const [iface, tool] = peerIface(body.ip);
       await run(['set', iface, 'peer', body.publicKey, 'allowed-ips', `${body.ip}/32`], tool);
@@ -566,7 +590,7 @@ const agentHandler = async (req, res) => {
     }
     // IKEv2 / OpenVPN login for one session. Settings changes apply at once to tunnels already up.
     if (req.method === 'POST' && req.url === '/accounts') {
-      if (!USER_RE.test(body.user || '') || !PASS_RE.test(body.pass || '') || typeof body.exp !== 'number') return agentJson(res, 400, { error: 'bad_input' });
+      if (!USER_RE.test(body.user || '') || !PASS_RE.test(body.pass || '') || !validExp(body.exp)) return agentJson(res, 400, { error: 'bad_input' });
       if (body.tor === true && !TOR_SOCKS) return agentJson(res, 400, { error: 'tor_unavailable' });
       const old = accounts.get(body.user) || { live: 0, manual: 0 };
       const a = { pass: body.pass, tor: body.tor === true, block: body.block !== false,
@@ -620,7 +644,12 @@ export function start() {
     ...(geo ? { geoMatch: (name, ip) => !!(geo && geoPeers.has(ip) && geo.blocksDomain(name)) } : {}),
   })
     .catch((e) => console.error(`dns filter: ${e.message}`));
+  // Control-plane bodies are under 4 KB: a client that dribbles one in for minutes is holding a socket, not talking.
+  for (const srv of [agentServer]) { srv.headersTimeout = 10_000; srv.requestTimeout = 15_000; }
   const hook = http.createServer(hookHandler);
+  hook.headersTimeout = 10_000; hook.requestTimeout = 15_000;
+  // Only the control server and the local hook talk to these; cap sockets and header count so a flood can't exhaust fds.
+  for (const srv of [agentServer, hook]) { srv.maxConnections = 256; srv.maxHeadersCount = 50; }
   return Promise.all([
     new Promise((r) => hook.listen(HOOK_PORT, '127.0.0.1', () => r(hook))),
     new Promise((r) => proxy.listen(PROXY_PORT, () => { console.log(`node ${NODE_ID} proxy on :${PROXY_PORT} (${tls ? 'https' : 'http'})`); r(proxy); })),
