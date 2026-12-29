@@ -502,6 +502,8 @@ const nft = (op, ip) => new Promise((resolve) => {
   if (NFT_DRY_RUN) { console.log('[dry-run] nft', args.join(' ')); return resolve(); }
   execFile('nft', args, { timeout: 5000 }, () => resolve());     // deleting a missing element is fine
 });
+const MAX_LEASE_MS = 366 * 86_400_000;   // no lease or login runs longer than a year; a huge exp would be a key that never expires
+const validExp = (e) => Number.isFinite(e) && e >= 0 && e <= Date.now() + MAX_LEASE_MS;
 const KEY_RE = /^[A-Za-z0-9+/]{43}=$/;
 const IP_RE = /^10\.(66|70)\.\d{1,3}\.\d{1,3}$/;
 // WireGuard / AmneziaWG peers added by the control server, each until its lease runs out: 15 minutes
@@ -565,7 +567,7 @@ const agentHandler = async (req, res) => {
     if (req.method === 'POST' && req.url === '/peers') {
       if (!KEY_RE.test(body.publicKey || '') || !IP_RE.test(body.ip || '')) return agentJson(res, 400, { error: 'bad_input' });
       // An absent exp is an older control server (no expiry); a present but malformed one must not silently become a peer that never expires.
-      if (body.exp !== undefined && !(Number.isFinite(body.exp) && body.exp >= 0)) return agentJson(res, 400, { error: 'bad_input' });
+      if (body.exp !== undefined && !validExp(body.exp)) return agentJson(res, 400, { error: 'bad_input' });
       if (body.tor === true && !TOR_SOCKS) return agentJson(res, 400, { error: 'tor_unavailable' });
       const [iface, tool] = peerIface(body.ip);
       await run(['set', iface, 'peer', body.publicKey, 'allowed-ips', `${body.ip}/32`], tool);
@@ -586,7 +588,7 @@ const agentHandler = async (req, res) => {
     }
     // IKEv2 / OpenVPN login for one session. Settings changes apply at once to tunnels already up.
     if (req.method === 'POST' && req.url === '/accounts') {
-      if (!USER_RE.test(body.user || '') || !PASS_RE.test(body.pass || '') || typeof body.exp !== 'number') return agentJson(res, 400, { error: 'bad_input' });
+      if (!USER_RE.test(body.user || '') || !PASS_RE.test(body.pass || '') || !validExp(body.exp)) return agentJson(res, 400, { error: 'bad_input' });
       if (body.tor === true && !TOR_SOCKS) return agentJson(res, 400, { error: 'tor_unavailable' });
       const old = accounts.get(body.user) || { live: 0, manual: 0 };
       const a = { pass: body.pass, tor: body.tor === true, block: body.block !== false,
