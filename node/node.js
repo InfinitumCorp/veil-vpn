@@ -644,7 +644,10 @@ export function start() {
     ...(geo ? { geoMatch: (name, ip) => !!(geo && geoPeers.has(ip) && geo.blocksDomain(name)) } : {}),
   })
     .catch((e) => console.error(`dns filter: ${e.message}`));
+  // Control-plane bodies are under 4 KB: a client that dribbles one in for minutes is holding a socket, not talking.
+  for (const srv of [agentServer]) { srv.headersTimeout = 10_000; srv.requestTimeout = 15_000; }
   const hook = http.createServer(hookHandler);
+  hook.headersTimeout = 10_000; hook.requestTimeout = 15_000;
   return Promise.all([
     new Promise((r) => hook.listen(HOOK_PORT, '127.0.0.1', () => r(hook))),
     new Promise((r) => proxy.listen(PROXY_PORT, () => { console.log(`node ${NODE_ID} proxy on :${PROXY_PORT} (${tls ? 'https' : 'http'})`); r(proxy); })),
