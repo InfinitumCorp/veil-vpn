@@ -57,7 +57,7 @@ export function queryName(msg) {
   const labels = []; let i = 12;
   while (i < msg.length) {
     const len = msg[i];
-    if (len === 0) return labels.join('.');
+    if (len === 0) return i + 5 <= msg.length ? labels.join('.') : null;   // QTYPE and QCLASS must follow, or the reply would be a malformed NXDOMAIN
     if (len > 63 || i + 1 + len > msg.length) return null;
     labels.push(msg.subarray(i + 1, i + 1 + len).toString('latin1'));
     i += 1 + len;
