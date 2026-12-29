@@ -557,6 +557,8 @@ const agentHandler = async (req, res) => {
   if (raw === null) return;
   let body = {}; try { body = raw ? JSON.parse(raw) : {}; } catch { /* bad input: handlers answer bad_input */ }
   if (body === null || typeof body !== 'object' || Array.isArray(body)) body = {};   // `null`, a number or a list is bad input too, not a crash
+  // A regex coerces ['10.66.0.2'] to a matching string; the handlers then break on the array. Only strings are identifiers.
+  for (const k of ['publicKey', 'ip', 'user', 'pass']) if (k in body && typeof body[k] !== 'string') body[k] = '';
   try {
     if (req.method === 'GET' && req.url === '/health') {
       const services = await xrayServices();
