@@ -385,7 +385,7 @@ const PASS_RE = /^[A-Za-z0-9_-]{24}$/;
 const TUN_RE = /^10\.(66|67|68|69|70)\.\d{1,3}\.\d{1,3}$/;
 const accounts = new Map();   // user -> { pass, live, manual, tor, block }
 const bound = new Map();      // tunnel IP -> user (IKEv2 / OpenVPN clients that are up now)
-const validAcct = (a, now = Date.now()) => !!a && Math.max(a.live, a.manual) > now;
+const validAcct = (a, now = Date.now()) => !!a && typeof a.pass === 'string' && PASS_RE.test(a.pass) && Math.max(a.live, a.manual) > now;
 // The accounts file: either one inf512-v1 XTS+HMAC envelope (base64) holding the JSON, or —
 // written before a master key was configured — legacy plaintext JSON. Both read back fine.
 const loadAccountsFile = () => {
