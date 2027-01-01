@@ -21,7 +21,7 @@ for (const d of ['assets', 'brand']) rmSync(path.join(out, d), { recursive: true
 // ---- shared chrome, matching infinitumveil.app ----
 const APPS = [
   ['https://infinitumveil.app/', 'VEIL&lt;/&gt;™ browser', 'Tor-first secure browser'],
-  [`${MAIN}/products/architect`, ':\\ARCHITCT\\™', 'Turn an idea into finished work'],
+  [`${MAIN}/products/conductor`, '/CNDCTR/™', 'Turn an idea into finished work'],
   [`${MAIN}/products/cumulus-exchange`, 'Cumulus://Cloud™', 'AI cloud, storage and data exchange'],
   [`${MAIN}/products/fabric`, 'FABRIC™', 'Secure communications'],
   [`${MAIN}/products/firm#wallet`, 'FIRM Wallet™', 'Token, wallet and exchange'],
@@ -33,7 +33,7 @@ const topbar = `<header class="topbar"><a class="brand" href="/">V | VPN<sup>™
 <nav class="top-links" aria-label="Infinitum"><div class="apps-menu"><button type="button" class="nav-link" data-menu="apps-panel" aria-haspopup="true" aria-expanded="false" aria-controls="apps-panel">Apps</button>
 <div class="apps-panel" id="apps-panel" role="menu" aria-label="Infinitum apps" hidden>${APPS.map(([h, n, s]) => `<a class="menu-app" role="menuitem" href="${h}" rel="noreferrer"><span class="menu-app-name">${n}</span><span class="menu-app-summary">${s}</span></a>`).join('')}</div></div>
 <a class="nav-link" href="/#get">Download</a></nav></header>`;
-const appsStrip = `<nav class="apps" aria-label="Infinitum apps"><a class="app-link" href="https://infinitumveil.app/" target="_blank" rel="noopener noreferrer">VEIL&lt;/&gt;™ browser</a><a class="app-link" href="https://rchtch.app/" target="_blank" rel="noopener noreferrer">:\\ARCHITCT\\™</a><a class="app-link" href="https://scalvs.app/" target="_blank" rel="noopener noreferrer">SCALVS.ai™</a><a class="app-link" href="https://infinitumfabric.app/" target="_blank" rel="noopener noreferrer">FABRIC++™</a></nav>`;
+const appsStrip = `<nav class="apps" aria-label="Infinitum apps"><a class="app-link" href="https://infinitumveil.app/" target="_blank" rel="noopener noreferrer">VEIL&lt;/&gt;™ browser</a><a class="app-link" href="https://rchtch.app/" target="_blank" rel="noopener noreferrer">/CNDCTR/™</a><a class="app-link" href="https://scalvs.app/" target="_blank" rel="noopener noreferrer">SCALVS.ai™</a><a class="app-link" href="https://infinitumfabric.app/" target="_blank" rel="noopener noreferrer">FABRIC++™</a></nav>`;
 const footer = `<footer><span>AI-powered. Blockchain-governed™.</span><span class="footer-right"><a class="footer-link" href="/privacy">Privacy</a><a class="footer-link" href="mailto:info@theinfinitumcorporation.com">Contact</a><span class="quiet">© 2026 Infinitum Corporation</span></span></footer>`;
 
 function page({ route = '/', title, desc, body, cls = '', robots = 'index, follow' }) {
