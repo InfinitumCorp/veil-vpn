@@ -623,7 +623,8 @@ const agentHandler = async (req, res) => {
       });
     }
     // How many trackers this user had blocked today (tunnel IP for WireGuard, token id for browsers).
-    if (req.method === 'GET' && req.url.startsWith('/blocked')) {      const u = new URL(req.url, 'http://x');
+    if (req.method === 'GET' && /^\/blocked(\?|$)/.test(req.url)) {
+      const u = new URL(req.url, 'http://x');
       const ip = u.searchParams.get('ip'), sid = u.searchParams.get('sid'), acct = u.searchParams.get('acct');
       let n = (ip && IP_RE.test(ip) ? blockedCount.get(ip) : 0) + (sid ? blockedCount.get(`t:${sid}`) : 0);
       if (acct) for (const [tip, user] of bound) if (user === acct) n += blockedCount.get(tip);
